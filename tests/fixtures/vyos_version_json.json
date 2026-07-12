@@ -1,0 +1,6 @@
+{
+  "version": "1.5-rolling-202607100023",
+  "release_train": "current",
+  "build_type": "release",
+  "architecture": "amd64"
+}

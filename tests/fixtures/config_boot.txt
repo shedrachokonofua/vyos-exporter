@@ -1,0 +1,13 @@
+interfaces {
+    ethernet eth0 {
+        address dhcp
+        description "WAN"
+    }
+    ethernet eth1 {
+        address 192.168.1.1/24
+        description "LAN"
+    }
+}
+system {
+    host-name vyos-gw
+}

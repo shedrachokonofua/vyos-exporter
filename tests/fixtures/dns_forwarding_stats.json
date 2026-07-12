@@ -1,0 +1,9 @@
+{
+  "cache_entries": 4821,
+  "cache_size": 10000,
+  "cache_bytes": 1544320,
+  "queries": {
+    "answered": 98213,
+    "servfail": 142
+  }
+}
