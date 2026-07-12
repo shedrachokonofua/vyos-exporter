@@ -618,7 +618,7 @@ impl ConfigError {
                 _ => crate::error::ErrorClass::Io,
             },
             Self::Parse(_) => crate::error::ErrorClass::Parse,
-            Self::Validation(_) => crate::error::ErrorClass::Parse,
+            Self::Validation(_) => crate::error::ErrorClass::Internal,
         }
     }
 }
