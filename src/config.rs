@@ -631,7 +631,7 @@ pub fn load_config(path: &std::path::Path) -> Result<Config, ConfigError> {
     Ok(config)
 }
 
-fn validate_config(config: &Config) -> Result<(), ConfigError> {
+pub fn validate_config(config: &Config) -> Result<(), ConfigError> {
     let mut errors = Vec::new();
 
     // Validate router.instance - must be ASCII alphanumeric with _.-
