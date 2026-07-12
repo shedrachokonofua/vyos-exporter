@@ -26,6 +26,21 @@ pub mod services;
 pub mod suricata;
 pub mod system;
 
+// Re-export collector types for main.rs construction.
+pub use connectivity::ConnectivityCollector;
+pub use conntrack::ConntrackCollector;
+pub use dhcp::DhcpCollector;
+pub use dns::DnsCollector;
+pub use firewall::FirewallCollector;
+pub use lldp::LldpCollector;
+pub use nat::NatCollector;
+pub use neighbors::NeighborsCollector;
+pub use ntp::NtpCollector;
+pub use router_info::RouterInfoCollector;
+pub use services::ServicesCollector;
+pub use suricata::SuricataCollector;
+pub use system::SystemCollector;
+
 /// Shared context passed to every collector cycle.
 #[derive(Clone)]
 pub struct CollectorCtx {
