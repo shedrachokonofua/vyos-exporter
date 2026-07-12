@@ -274,6 +274,7 @@ pub fn render(registry: &Registry, size_hint: &AtomicUsize) -> String {
 
 /// A cache holding the last successful typed result of a collector run.
 /// Scrapes read this lock-free; collectors overwrite it via `store()`.
+#[derive(Debug)]
 pub struct CachedSnapshot<T> {
     inner: ArcSwapOption<(Instant, T)>,
 }

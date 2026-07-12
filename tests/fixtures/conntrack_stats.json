@@ -1,0 +1,4 @@
+[
+  {"cpu": 0, "found": 1024, "invalid": 12, "insert": 0, "insert_failed": 3, "drop": 5, "early_drop": 1, "error": 0, "search_restart": 7, "clash_resolve": 2},
+  {"cpu": 1, "found": 2048, "invalid": 8, "insert": 0, "insert_failed": 2, "drop": 4, "early_drop": 0, "error": 1, "search_restart": 9, "clash_resolve": 1}
+]
