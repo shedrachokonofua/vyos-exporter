@@ -314,8 +314,6 @@ pub struct FirewallCollectorConfig {
     pub interval: Duration,
     #[serde(default, with = "humantime_serde")]
     pub timeout: Duration,
-    #[serde(default)]
-    pub zone_matrix: bool,
 }
 
 impl Default for FirewallCollectorConfig {
@@ -324,7 +322,6 @@ impl Default for FirewallCollectorConfig {
             enabled: true,
             interval: default_firewall_interval(),
             timeout: Duration::ZERO,
-            zone_matrix: false,
         }
     }
 }

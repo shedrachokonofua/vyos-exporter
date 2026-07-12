@@ -74,7 +74,6 @@ interval = "30s"
 [collectors.firewall]
 enabled = true
 interval = "30s"
-# zone_matrix is accepted but not yet implemented; leave false.
 
 [collectors.nat]
 enabled = true
