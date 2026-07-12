@@ -172,9 +172,26 @@ impl SourceRunner for ProductionRunner {
                 stdout_bytes
             }
             OpKind::File { path } => {
-                let metadata = tokio::fs::metadata(path)
-                    .await
-                    .map_err(|e| match e.kind() {
+                // Wrap the metadata+read in the timeout: a hung procfs/NFS read
+                // must not block the collector past its deadline (parity with the
+                // Command / UnixJson / Statvfs paths).
+                let read_fut = async {
+                    let metadata = tokio::fs::metadata(path)
+                        .await
+                        .map_err(|e| match e.kind() {
+                            std::io::ErrorKind::NotFound => SourceError::NotFound(path.to_string()),
+                            std::io::ErrorKind::PermissionDenied => {
+                                SourceError::Permission(path.to_string())
+                            }
+                            _ => SourceError::Io(e.to_string()),
+                        })?;
+
+                    let file_len = metadata.len() as usize;
+                    if file_len > 0 && file_len > op.max_output_bytes {
+                        return Err(SourceError::TooLarge);
+                    }
+
+                    let bytes = tokio::fs::read(path).await.map_err(|e| match e.kind() {
                         std::io::ErrorKind::NotFound => SourceError::NotFound(path.to_string()),
                         std::io::ErrorKind::PermissionDenied => {
                             SourceError::Permission(path.to_string())
@@ -182,50 +199,47 @@ impl SourceRunner for ProductionRunner {
                         _ => SourceError::Io(e.to_string()),
                     })?;
 
-                let file_len = metadata.len() as usize;
-                if file_len > 0 && file_len > op.max_output_bytes {
-                    return Err(SourceError::TooLarge);
-                }
-
-                let bytes = tokio::fs::read(path).await.map_err(|e| match e.kind() {
-                    std::io::ErrorKind::NotFound => SourceError::NotFound(path.to_string()),
-                    std::io::ErrorKind::PermissionDenied => {
-                        SourceError::Permission(path.to_string())
+                    if bytes.len() > op.max_output_bytes {
+                        return Err(SourceError::TooLarge);
                     }
-                    _ => SourceError::Io(e.to_string()),
-                })?;
-
-                if bytes.len() > op.max_output_bytes {
-                    return Err(SourceError::TooLarge);
+                    Ok(bytes)
+                };
+                match tokio::time::timeout(timeout, read_fut).await {
+                    Ok(res) => res?,
+                    Err(_) => return Err(SourceError::Timeout(timeout)),
                 }
-
-                bytes
             }
             OpKind::FileStat { path } => {
-                let metadata = tokio::fs::metadata(path)
-                    .await
-                    .map_err(|e| match e.kind() {
-                        std::io::ErrorKind::NotFound => SourceError::NotFound(path.to_string()),
-                        std::io::ErrorKind::PermissionDenied => {
-                            SourceError::Permission(path.to_string())
-                        }
-                        _ => SourceError::Io(e.to_string()),
-                    })?;
+                // Metadata-only, but still wrap in the timeout for parity.
+                let stat_fut = async {
+                    let metadata = tokio::fs::metadata(path)
+                        .await
+                        .map_err(|e| match e.kind() {
+                            std::io::ErrorKind::NotFound => SourceError::NotFound(path.to_string()),
+                            std::io::ErrorKind::PermissionDenied => {
+                                SourceError::Permission(path.to_string())
+                            }
+                            _ => SourceError::Io(e.to_string()),
+                        })?;
 
-                let mtime_unix_ms = match metadata.modified() {
-                    Ok(mtime) => mtime
-                        .duration_since(std::time::SystemTime::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_millis() as u64,
-                    Err(_) => 0,
+                    let mtime_unix_ms = match metadata.modified() {
+                        Ok(mtime) => mtime
+                            .duration_since(std::time::SystemTime::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_millis() as u64,
+                        Err(_) => 0,
+                    };
+                    let size = metadata.len();
+                    let payload = serde_json::json!({
+                        "mtime_unix_ms": mtime_unix_ms,
+                        "size": size,
+                    });
+                    serde_json::to_vec(&payload).map_err(|e| SourceError::Io(e.to_string()))
                 };
-                let size = metadata.len();
-                let payload = serde_json::json!({
-                    "mtime_unix_ms": mtime_unix_ms,
-                    "size": size,
-                });
-
-                serde_json::to_vec(&payload).map_err(|e| SourceError::Io(e.to_string()))?
+                match tokio::time::timeout(timeout, stat_fut).await {
+                    Ok(res) => res?,
+                    Err(_) => return Err(SourceError::Timeout(timeout)),
+                }
             }
             OpKind::UnixJson { socket, request } => {
                 let socket_fut = async {
