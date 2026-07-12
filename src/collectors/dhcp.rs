@@ -814,17 +814,29 @@ impl Collector for DhcpCollector {
 
         let mut records = Vec::new();
         let mut current: BTreeMap<String, LeaseKey> = BTreeMap::new();
+        // Keys (ip|mac) that are present this cycle in the explicit "released"
+        // state. A key that was active in the prior baseline and is released now
+        // is a genuine lease release (see derive_lease_events).
+        let mut released_now: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
 
         // Active-lease observations (dynamic). Invalid-MAC leases are excluded.
         for l in &leases {
-            if normalize_lease_state(&l.state) != "active" {
-                continue;
-            }
+            let norm = normalize_lease_state(&l.state);
             if !l.valid_mac {
                 continue;
             }
-            records.push(Self::lease_record(meta, now, l, false));
             let key = format!("{}|{}", l.ip, l.mac);
+            // A lease explicitly in the "released" state is recorded so the next
+            // cycle can emit dhcp_lease_released; it is not an active observation.
+            if l.state.eq_ignore_ascii_case("released") {
+                released_now.insert(key);
+                continue;
+            }
+            if norm != "active" {
+                continue;
+            }
+            records.push(Self::lease_record(meta, now, l, false));
             current.insert(
                 key,
                 LeaseKey {
@@ -855,6 +867,7 @@ impl Collector for DhcpCollector {
                 &prev_snap,
                 &base.leases,
                 &current,
+                &released_now,
                 now,
                 &mut records,
             );
@@ -895,6 +908,7 @@ impl Collector for DhcpCollector {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 /// Emits started/renewed/released/expired/disappeared events by diffing the
 /// prior and current lease sets keyed `ip|mac`.
 fn derive_lease_events(
@@ -903,6 +917,7 @@ fn derive_lease_events(
     prev_snap: &str,
     prior: &BTreeMap<String, LeaseKey>,
     current: &BTreeMap<String, LeaseKey>,
+    released_now: &std::collections::BTreeSet<String>,
     clock_now: DateTime<Utc>,
     out: &mut Vec<ObservationRecord>,
 ) {
@@ -944,7 +959,9 @@ fn derive_lease_events(
         if current.contains_key(key) {
             continue;
         }
-        let event = if old.state.eq_ignore_ascii_case("released") {
+        // A key that was active and is now explicitly in the "released" state is a
+        // genuine release; otherwise classify by expiry vs disappearance.
+        let event = if released_now.contains(key) {
             "dhcp_lease_released"
         } else if old.expiry.map(|e| e <= now_ts).unwrap_or(false) {
             "dhcp_lease_expired"
@@ -1121,6 +1138,53 @@ mod tests {
 
         let evs = events.lock().unwrap_or_else(|e| e.into_inner());
         assert!(evs.iter().any(|e| e.starts_with("dhcp_lease_")));
+    }
+
+    #[tokio::test]
+    async fn test_dhcp_lease_released_event() {
+        // A lease active in the baseline that reappears in the explicit "released"
+        // state must emit dhcp_lease_released (previously unreachable).
+        let tmp = tempfile::tempdir().unwrap();
+        let runner = Arc::new(FixtureRunner::new(fixtures_dir()));
+        let (tx, mut rx) =
+            tokio::sync::mpsc::channel::<crate::outputs::delivery_files::WriteRequest>(8);
+        let events = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let ev2 = events.clone();
+        let drainer = tokio::spawn(async move {
+            while let Some(req) = rx.recv().await {
+                let mut g = ev2.lock().unwrap_or_else(|e| e.into_inner());
+                for r in &req.records {
+                    if let Some(e) = r.event {
+                        g.push(e.to_string());
+                    }
+                }
+                let _ = req.reply.send(Ok(()));
+            }
+        });
+        let (ctx, _registry) = ctx_with(
+            runner.clone(),
+            tmp.path().to_path_buf(),
+            Some(DeliveryHandle::new(tx, Duration::from_secs(5))),
+        );
+        let (collector, _render) =
+            DhcpCollector::new(Duration::from_secs(30), Duration::from_secs(5));
+
+        // Cycle 1: baseline includes the .100 active lease.
+        collector.run_cycle(&ctx, &meta()).await.unwrap();
+        // Cycle 2: .100 is now released (still present, explicit released state).
+        runner.with_payload(
+            "dhcp_leases_v4",
+            br#"[{"ip_address":"192.168.1.100","mac_address":"aa:bb:cc:dd:ee:01","hostname":"host-a","pool":"LAN","state":"released","start":"2026/07/11 09:00:00","end":"2026/07/11 21:00:00","origin":"dynamic"}]"#.to_vec(),
+        );
+        collector.run_cycle(&ctx, &meta()).await.unwrap();
+        drop(ctx);
+        let _ = drainer.await;
+
+        let evs = events.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(
+            evs.iter().any(|e| e == "dhcp_lease_released"),
+            "expected dhcp_lease_released, got: {evs:?}"
+        );
     }
 
     #[tokio::test]
