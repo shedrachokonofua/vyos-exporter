@@ -154,13 +154,26 @@ insert_records() {
   done
 }
 
+final_count() {
+  local rows
+
+  # FINAL still exercises ReplacingMergeTree deduplication. Count the streamed
+  # keys here instead of making constrained CI run an AggregatingTransform.
+  rows="$(clickhouse_query \
+    'SELECT observation_id FROM network_observations FINAL SETTINGS max_threads = 1, max_final_threads = 1 FORMAT TSV')"
+  if [[ -z "$rows" ]]; then
+    printf '0'
+  else
+    printf '%s\n' "$rows" | wc -l | tr -d '[:space:]'
+  fi
+}
+
 echo "==> Inserting records TWICE (replay simulation)"
 insert_records
 insert_records
 
 echo "==> Asserting dedup via FINAL"
-COUNT="$(clickhouse_query 'SELECT count() FROM network_observations FINAL' |
-  tr -d '[:space:]')"
+COUNT="$(final_count)"
 echo "  FINAL count: $COUNT"
 if ! [[ "$COUNT" =~ ^[0-9]+$ ]] || (( COUNT == 0 )); then
   echo "FAIL: no rows after dedup" >&2
@@ -170,8 +183,7 @@ fi
 # Verify double-insert produced the same count as a single insert.
 clickhouse_mutation 'TRUNCATE TABLE network_observations' >/dev/null
 insert_records
-SINGLE_COUNT="$(clickhouse_query 'SELECT count() FROM network_observations FINAL' |
-  tr -d '[:space:]')"
+SINGLE_COUNT="$(final_count)"
 echo "  single-insert FINAL count: $SINGLE_COUNT"
 if [[ "$COUNT" != "$SINGLE_COUNT" ]]; then
   echo "FAIL: replay did not dedupe ($COUNT vs $SINGLE_COUNT)" >&2
