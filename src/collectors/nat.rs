@@ -149,10 +149,12 @@ fn parse_rules(
     Ok(())
 }
 
-/// Runs one direction op. `NotFound` (direction unconfigured) skips silently
-/// and counts as available. A `Permission` failure returns `Ok(false)` so the
-/// caller can tolerate it when the other direction works. Parse errors (a
-/// malformed document) and other source failures propagate immediately.
+/// Runs one direction op. A missing/unqueryable chain (`NotFound`, or a
+/// non-zero `Exit` — `nft list chain` returns exit 1 when the NAT chain is
+/// unconfigured) skips silently and counts as available so the other direction
+/// still produces metrics. A `Permission` failure returns `Ok(false)` so the
+/// caller can tolerate it when the other direction works. Only timeouts,
+/// oversize output, I/O, and parse errors propagate.
 async fn collect_direction(
     runner: &Arc<dyn SourceRunner>,
     op: &'static operations::Operation,
@@ -165,7 +167,8 @@ async fn collect_direction(
             parse_rules(&payload.bytes, kind, out)?;
             Ok(true)
         }
-        Err(SourceError::NotFound(_)) => Ok(true),
+        // Chain absent: nft reports NotFound or a non-zero exit -> degrade.
+        Err(SourceError::NotFound(_)) | Err(SourceError::Exit { .. }) => Ok(true),
         Err(SourceError::Permission(_)) => Ok(false),
         Err(e) => Err(CollectorError::Source(e)),
     }
@@ -324,6 +327,24 @@ mod tests {
         let hint = AtomicUsize::new(0);
         let out = render(&registry, &hint);
         // Source rules present, destination skipped.
+        assert!(out.contains("vyos_nat_rule_packets_total{type=\"source\",rule=\"100\"}"));
+        assert!(!out.contains("type=\"destination\""));
+    }
+
+    #[tokio::test]
+    async fn test_nat_missing_chain_exit_degrades() {
+        // nft returns a non-zero Exit when the destination NAT chain is absent.
+        // The cycle must still complete with source metrics, not fail.
+        let runner = Arc::new(FixtureRunner::new(fixtures_dir()));
+        runner.with_error("nat_dest_stats", SourceError::Exit { code: 1 });
+        let (ctx, mut registry) = make_ctx(runner);
+        let (collector, render_col) =
+            NatCollector::new(Duration::from_secs(15), Duration::from_secs(5));
+        registry.register_collector(Box::new(render_col));
+
+        collector.run_cycle(&ctx, &meta()).await.unwrap();
+        let hint = AtomicUsize::new(0);
+        let out = render(&registry, &hint);
         assert!(out.contains("vyos_nat_rule_packets_total{type=\"source\",rule=\"100\"}"));
         assert!(!out.contains("type=\"destination\""));
     }

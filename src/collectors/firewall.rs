@@ -294,8 +294,11 @@ fn revision_of(mut identities: Vec<String>) -> String {
     hex::encode(hasher.finalize())[..16].to_string()
 }
 
-/// Runs one family op. `NotFound` (table absent) skips silently and counts as
-/// available; `Permission` returns `Ok(false)` for the caller to weigh.
+/// Runs one family op. A missing/unqueryable table (`NotFound`, or a non-zero
+/// `Exit` — `nft list table` returns exit 1 when the table is absent) skips
+/// silently and counts as available so the OTHER family still produces metrics;
+/// `Permission` returns `Ok(false)` for the caller to weigh. Only timeouts,
+/// oversize output, I/O, and parse errors fail the family.
 async fn collect_family(
     runner: &Arc<dyn SourceRunner>,
     op: &'static operations::Operation,
@@ -309,7 +312,9 @@ async fn collect_family(
             parse_table(&payload.bytes, family, rules, identities)?;
             Ok(true)
         }
-        Err(SourceError::NotFound(_)) => Ok(true),
+        // Table absent: nft reports either NotFound or a non-zero exit. Both mean
+        // "this family's table isn't present" -> degrade gracefully, don't fail.
+        Err(SourceError::NotFound(_)) | Err(SourceError::Exit { .. }) => Ok(true),
         Err(SourceError::Permission(_)) => Ok(false),
         Err(e) => Err(CollectorError::Source(e)),
     }
@@ -523,6 +528,27 @@ mod tests {
         assert!(!out.contains("rule=\"30\""));
         // drops aggregate = 342
         assert!(out.contains("vyos_firewall_drops_total{family=\"ipv4\"} 342"));
+    }
+
+    #[tokio::test]
+    async fn test_firewall_missing_table_exit_degrades() {
+        // nft returns a non-zero Exit when the ip6 table is absent. The cycle
+        // must still complete and emit ipv4 metrics (graceful degradation),
+        // not fail outright.
+        let tmp = tempfile::tempdir().unwrap();
+        let runner = Arc::new(FixtureRunner::new(fixtures_dir()));
+        runner.with_error("nft_vyos_filter6", SourceError::Exit { code: 1 });
+        let (ctx, mut registry) = ctx_with(runner, tmp.path().to_path_buf(), None);
+        let (collector, render_col) =
+            FirewallCollector::new(Duration::from_secs(30), Duration::from_secs(5));
+        registry.register_collector(Box::new(render_col));
+
+        collector.run_cycle(&ctx, &meta()).await.unwrap();
+        let hint = AtomicUsize::new(0);
+        let out = render(&registry, &hint);
+        assert!(out.contains("vyos_firewall_drops_total{family=\"ipv4\"}"));
+        // No ipv6 series since that table was absent.
+        assert!(!out.contains("family=\"ipv6\""));
     }
 
     #[tokio::test]
