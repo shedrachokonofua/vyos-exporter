@@ -1,51 +1,78 @@
 #!/usr/bin/env bash
 # ClickHouse replay contract test: replay idempotency via deterministic observation_id.
 set -euo pipefail
+shopt -s nullglob
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 
 WORK_DIR="$(mktemp -d)"
 OBS_DIR="$WORK_DIR/observations"
+CLICKHOUSE_URL="$(printenv CLICKHOUSE_URL 2>/dev/null || true)"
+if [[ -z "$CLICKHOUSE_URL" ]]; then
+  CLICKHOUSE_URL="http://clickhouse:8123"
+fi
+CLICKHOUSE_USER="$(printenv CLICKHOUSE_USER 2>/dev/null || true)"
+if [[ -z "$CLICKHOUSE_USER" ]]; then
+  CLICKHOUSE_USER="default"
+fi
+CLICKHOUSE_PASSWORD="$(printenv CLICKHOUSE_PASSWORD 2>/dev/null || true)"
+if [[ -z "$CLICKHOUSE_PASSWORD" ]]; then
+  CLICKHOUSE_PASSWORD="vyos-contract"
+fi
 mkdir -p "$OBS_DIR"
-CONTAINER="vyos-clickhouse-contract-${CI_JOB_ID:-$$}"
-IMAGE="clickhouse/clickhouse-server:24.8"
 
 cleanup() {
-  docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
   rm -rf "$WORK_DIR"
 }
 trap cleanup EXIT
+
+clickhouse_query() {
+  local query="$1"
+
+  curl --fail --silent --show-error --get \
+    --user "$CLICKHOUSE_USER:$CLICKHOUSE_PASSWORD" \
+    --data-urlencode "query=$query" \
+    "$CLICKHOUSE_URL/"
+}
+
+clickhouse_request() {
+  curl --fail --silent --show-error \
+    --user "$CLICKHOUSE_USER:$CLICKHOUSE_PASSWORD" \
+    "$@"
+}
+
+clickhouse_mutation() {
+  local query="$1"
+
+  printf '%s' "$query" |
+    clickhouse_request --data-binary @- "$CLICKHOUSE_URL/"
+}
 
 echo "==> Building seal_demo"
 cargo build --example seal_demo --features fixtures
 echo "==> Running seal_demo"
 cargo run --example seal_demo --features fixtures -- "$OBS_DIR"
 
-echo "==> Starting ClickHouse"
-docker run -d --name "$CONTAINER" "$IMAGE" >/dev/null
-
-echo "==> Waiting for ClickHouse"
+echo "==> Waiting for ClickHouse at $CLICKHOUSE_URL"
 ready=0
 for _ in $(seq 1 60); do
-  if docker exec "$CONTAINER" clickhouse-client --query "SELECT 1" 2>/dev/null | grep -qx "1"; then
+  result="$(clickhouse_query 'SELECT 1' 2>/dev/null || true)"
+  if [[ "$(printf '%s' "$result" | tr -d '[:space:]')" == "1" ]]; then
     ready=1
     break
   fi
   sleep 1
 done
 if (( ready == 0 )); then
-  docker logs "$CONTAINER" 2>&1 | tail -40
   echo "FAIL: ClickHouse did not become ready" >&2
   exit 1
 fi
 
-clickhouse() {
-  docker exec "$CONTAINER" clickhouse-client "$@"
-}
-
 echo "==> Applying DDL"
-clickhouse --query "
+clickhouse_request \
+  --data-binary @- \
+  "$CLICKHOUSE_URL/" <<'SQL'
 CREATE TABLE network_observations
 (
     timestamp       DateTime64(3),
@@ -61,6 +88,7 @@ CREATE TABLE network_observations
     mac_address     Nullable(String),
     hostname        Nullable(String),
     interface       LowCardinality(Nullable(String)),
+    network_segment LowCardinality(Nullable(String)),
     pool            LowCardinality(Nullable(String)),
     state           LowCardinality(Nullable(String)),
     valid_from      DateTime64(3),
@@ -70,21 +98,35 @@ CREATE TABLE network_observations
 )
 ENGINE = ReplacingMergeTree(ingested_at)
 ORDER BY (source_type, observation_id);
-"
+SQL
 
-shopt -s nullglob
-FILES=("$OBS_DIR"/*.ndjson)
-if (( ${#FILES[@]} == 0 )); then
+found=0
+for file in "$OBS_DIR"/*.ndjson; do
+  if [[ -f "$file" ]]; then
+    found=1
+    break
+  fi
+done
+if (( found == 0 )); then
   echo "FAIL: seal_demo produced no NDJSON files" >&2
   exit 1
 fi
 
 insert_records() {
-  for file in "${FILES[@]}"; do
-    grep -v '"kind":"snapshot_complete"' "$file" | \
-      docker exec -i "$CONTAINER" clickhouse-client \
-        --date_time_input_format=best_effort \
-        --query "INSERT INTO network_observations FORMAT JSONEachRow"
+  local file
+  local filtered
+
+  for file in "$OBS_DIR"/*.ndjson; do
+    if [[ ! -f "$file" ]]; then
+      continue
+    fi
+    filtered="$WORK_DIR/$(basename "$file").records"
+    grep -v '"kind":"snapshot_complete"' "$file" >"$filtered" || true
+    if [[ -s "$filtered" ]]; then
+      clickhouse_request \
+        --data-binary "@$filtered" \
+        "$CLICKHOUSE_URL/?query=INSERT%20INTO%20network_observations%20FORMAT%20JSONEachRow&date_time_input_format=best_effort"
+    fi
   done
 }
 
@@ -93,8 +135,8 @@ insert_records
 insert_records
 
 echo "==> Asserting dedup via FINAL"
-COUNT="$(clickhouse --query \
-  "SELECT count() FROM network_observations FINAL" | tr -d '[:space:]')"
+COUNT="$(clickhouse_query 'SELECT count() FROM network_observations FINAL' |
+  tr -d '[:space:]')"
 echo "  FINAL count: $COUNT"
 if ! [[ "$COUNT" =~ ^[0-9]+$ ]] || (( COUNT == 0 )); then
   echo "FAIL: no rows after dedup" >&2
@@ -102,10 +144,10 @@ if ! [[ "$COUNT" =~ ^[0-9]+$ ]] || (( COUNT == 0 )); then
 fi
 
 # Verify double-insert produced the same count as a single insert.
-clickhouse --query "TRUNCATE TABLE network_observations"
+clickhouse_mutation 'TRUNCATE TABLE network_observations' >/dev/null
 insert_records
-SINGLE_COUNT="$(clickhouse --query \
-  "SELECT count() FROM network_observations FINAL" | tr -d '[:space:]')"
+SINGLE_COUNT="$(clickhouse_query 'SELECT count() FROM network_observations FINAL' |
+  tr -d '[:space:]')"
 echo "  single-insert FINAL count: $SINGLE_COUNT"
 if [[ "$COUNT" != "$SINGLE_COUNT" ]]; then
   echo "FAIL: replay did not dedupe ($COUNT vs $SINGLE_COUNT)" >&2

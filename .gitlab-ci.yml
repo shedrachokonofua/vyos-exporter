@@ -66,30 +66,25 @@ nix-package:
       - dist/
     expire_in: 30 days
 
-# Contract tests need Docker-in-Docker + cargo. The scripts build seal_demo
-# themselves, so use a Rust image with a Docker-in-Docker service. They use
-# named Docker volumes so the tests work when the daemon is in a separate
-# service container.
+# Contract tests use the untagged Kubernetes runner. OTel runs from the pinned
+# Nix devShell; ClickHouse runs as a GitLab service. This deliberately avoids
+# Docker-in-Docker and the nonexistent `docker` runner tag.
 .contract:
   stage: integration
-  image: rust:1.96
-  services:
-    - name: docker:27-dind
-      alias: docker
-  variables:
-    DOCKER_HOST: "tcp://docker:2375"
-    DOCKER_TLS_CERTDIR: ""
-  tags:
-    - docker
-  before_script:
-    - apt-get update && apt-get install -y --no-install-recommends docker.io bash
+  extends: .nix
 
 contract-otel-filelog:
   extends: .contract
   script:
-    - bash tests/contract/otel_filelog.sh
+    - nix develop -c bash tests/contract/otel_filelog.sh
 
 contract-clickhouse-replay:
   extends: .contract
+  variables:
+    CLICKHOUSE_USER: "default"
+    CLICKHOUSE_PASSWORD: "vyos-contract"
+  services:
+    - name: clickhouse/clickhouse-server:24.8
+      alias: clickhouse
   script:
-    - bash tests/contract/clickhouse_replay.sh
+    - nix develop -c bash tests/contract/clickhouse_replay.sh

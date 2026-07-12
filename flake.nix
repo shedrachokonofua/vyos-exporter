@@ -60,6 +60,8 @@
               rustfmt
               rust-analyzer
               cargo-deny
+              curl
+              opentelemetry-collector-contrib
               git
               bashInteractive
               coreutils
