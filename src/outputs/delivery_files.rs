@@ -269,6 +269,7 @@ async fn write_files(
 
     let mut tmp_paths = Vec::with_capacity(num_chunks);
     let mut sealed_paths = Vec::with_capacity(num_chunks);
+    let mut last_file_bytes: u64 = 0;
 
     for (i, chunk) in chunks.iter().enumerate() {
         let seq = i + 1;
@@ -326,12 +327,18 @@ async fn write_files(
             write_control_record(&mut file, meta, completed_at, records.len()).await?;
         }
 
+        // Write control record ONLY on the final chunk (already handled above).
         file.flush()
             .await
             .map_err(|e| WriteError::Failed(e.to_string()))?;
         file.sync_all()
             .await
             .map_err(|e| WriteError::Failed(e.to_string()))?;
+        // Exact on-disk size of this staging file (includes the control record on
+        // the final chunk); the last chunk's value is published as the gauge.
+        if let Ok(meta) = file.metadata().await {
+            last_file_bytes = meta.len();
+        }
         drop(file);
 
         tmp_paths.push(tmp_path);
@@ -387,6 +394,11 @@ async fn write_files(
     self_metrics
         .observation_last_seal
         .set(completed_at.timestamp());
+    // Bytes in the last sealed file of this snapshot (0 when only an empty
+    // control-only file was written).
+    self_metrics
+        .observation_file_bytes
+        .set(last_file_bytes as i64);
 
     for r in records {
         self_metrics
@@ -739,6 +751,11 @@ mod tests {
         assert_eq!(control["kind"], "snapshot_complete");
         assert_eq!(control["status"], "complete");
         assert_eq!(control["record_count"], 1);
+
+        // observation_file_bytes gauge equals the sealed file's on-disk size.
+        let sealed_len = std::fs::metadata(entries[0].path()).unwrap().len();
+        assert!(sealed_len > 0);
+        assert_eq!(metrics.observation_file_bytes.get(), sealed_len as i64);
     }
 
     #[cfg(unix)]

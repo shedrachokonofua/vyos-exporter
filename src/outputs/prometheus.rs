@@ -135,7 +135,7 @@ impl SelfMetrics {
         let observation_file_bytes = Gauge::default();
         registry.register(
             "vyos_exporter_observation_file_bytes",
-            "Current size of active staging observation files",
+            "Byte size of the most recently sealed observation file",
             observation_file_bytes.clone(),
         );
 
