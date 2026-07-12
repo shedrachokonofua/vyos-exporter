@@ -1,0 +1,23 @@
+Id=vyos-firewall.service
+LoadState=loaded
+ActiveState=active
+SubState=running
+NRestarts=0
+ActiveEnterTimestampMonotonic=15234567
+ExecMainStartTimestamp=Fri 2026-07-10 00:01:23 UTC
+
+Id=vyos-suricata.service
+LoadState=loaded
+ActiveState=failed
+SubState=failed
+NRestarts=3
+ActiveEnterTimestampMonotonic=0
+ExecMainStartTimestamp=Fri 2026-07-10 00:02:00 UTC
+
+Id=vyos-dhcp.service
+LoadState=loaded
+ActiveState=active
+SubState=running
+NRestarts=1
+ActiveEnterTimestampMonotonic=20000000
+ExecMainStartTimestamp=Fri 2026-07-10 00:01:30 UTC
