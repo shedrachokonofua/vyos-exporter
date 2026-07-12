@@ -520,14 +520,35 @@ fn normalize_lease_state(state: &str) -> &'static str {
 }
 
 fn parse_kea(bytes: &[u8]) -> Result<KeaStats, CollectorError> {
-    let map: BTreeMap<String, serde_json::Value> = serde_json::from_slice(bytes)
+    // Kea `statistic-get-all` response shape:
+    //   {"result":0,"arguments":{"<stat>":[[value,"timestamp"],...], ...}}
+    // Each statistic is a list of [value, timestamp] samples, most-recent first.
+    #[derive(serde::Deserialize)]
+    struct KeaResponse {
+        result: i64,
+        #[serde(default)]
+        arguments: BTreeMap<String, Vec<(serde_json::Value, serde_json::Value)>>,
+    }
+
+    let resp: KeaResponse = serde_json::from_slice(bytes)
         .map_err(|e| CollectorError::Parse(format!("kea stats JSON: {e}")))?;
+    if resp.result != 0 {
+        return Err(CollectorError::VersionUnsupported(format!(
+            "kea statistic-get-all returned result={}",
+            resp.result
+        )));
+    }
+
     let mut stats = KeaStats::default();
-    for (name, value) in &map {
+    for (name, samples) in &resp.arguments {
         let Some(metric) = map_kea_stat(name) else {
             continue;
         };
-        let v = value.as_u64().unwrap_or(0);
+        // Take the most recent sample (first element); value is samples[0].0.
+        let v = samples
+            .first()
+            .and_then(|(value, _ts)| value.as_u64())
+            .unwrap_or(0);
         match metric {
             KeaMetric::Packets { message, direction } => {
                 stats.packets.push((message, direction, v))
