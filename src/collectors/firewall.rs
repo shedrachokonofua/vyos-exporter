@@ -170,8 +170,8 @@ fn rule_number(comment: &str) -> Option<String> {
 }
 
 /// Parses one nftables document for a given family, appending rules and
-/// accumulating the drop aggregate. Returns the sorted rule-identity list for
-/// revision hashing.
+/// extracting rule identities for revision hashing. Drop aggregates are
+/// computed in run_cycle from the parsed rules.
 fn parse_table(
     bytes: &[u8],
     family: &'static str,
@@ -185,7 +185,6 @@ fn parse_table(
         .and_then(|n| n.as_array())
         .ok_or_else(|| CollectorError::VersionUnsupported("nft: missing nftables key".into()))?;
 
-    let mut drop_sum: u64 = 0;
     for item in items {
         let Some(rule) = item.get("rule") else {
             continue;
@@ -221,9 +220,6 @@ fn parse_table(
         let action = action.unwrap_or("other");
 
         identities.push(format!("{chain}|{comment}"));
-        if action == "drop" || action == "reject" {
-            drop_sum = drop_sum.saturating_add(packets);
-        }
         rules.push(Rule {
             family,
             ruleset: chain.to_string(),

@@ -3,7 +3,7 @@
 //! Interface state/counters, default-route presence, route-entry counts, and
 //! kernel network-event counters from procfs. Emits a standing
 //! `kind="address_change"` observation per WAN interface each complete cycle
-//! plus wan_address_changed / default_route_changed transition events. Follows
+//! plus wan_address_changed transition events. Follows
 //! the cached-snapshot render pattern (see `conntrack.rs`).
 
 use async_trait::async_trait;
@@ -655,9 +655,9 @@ impl Collector for ConnectivityCollector {
         // WAN address observations + change events.
         let now = ctx.clock.now();
         let is_complete = meta.status == SnapshotStatus::Complete;
-        let addrs = match ctx.runner.run(&operations::IP_ADDR, TIMEOUT).await {
-            Ok(p) => parse_wan_addresses(&p.bytes, &self.wan_interfaces)?,
-            Err(_) => BTreeMap::new(),
+        let (addrs, addr_ok) = match ctx.runner.run(&operations::IP_ADDR, TIMEOUT).await {
+            Ok(p) => (parse_wan_addresses(&p.bytes, &self.wan_interfaces)?, true),
+            Err(_) => (BTreeMap::new(), false),
         };
 
         let prev = ctx.state.load::<ConnState>(self.name());
@@ -671,9 +671,7 @@ impl Collector for ConnectivityCollector {
             let Some((iface, family)) = key.split_once('|') else {
                 continue;
             };
-            // Standing address observation each complete cycle.
             records.push(Self::address_observation(meta, now, iface, family, addr));
-            // Change event vs baseline.
             let changed = baseline
                 .and_then(|b| b.get(key))
                 .filter(|prior| *prior != addr);
@@ -690,7 +688,9 @@ impl Collector for ConnectivityCollector {
             obs.write_snapshot(meta.clone(), records, now).await?;
         }
 
-        if is_complete {
+        // Only persist the baseline when ip addr succeeded; a transient failure
+        // must not erase the prior complete baseline (global rule).
+        if is_complete && addr_ok {
             let _ = ctx.state.store(
                 self.name(),
                 &PrevState {
