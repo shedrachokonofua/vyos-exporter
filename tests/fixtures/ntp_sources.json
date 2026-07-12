@@ -1,0 +1,5 @@
+[
+  {"name": "ntp1.example.net", "mode": "^", "state": "*", "stratum": 1, "reach": 377, "last_rx": 21},
+  {"name": "ntp2.example.net", "mode": "^", "state": "+", "stratum": 2, "reach": 355, "last_rx": 45},
+  {"name": "ntp3.example.net", "mode": "^", "state": "?", "stratum": 0, "reach": 0, "last_rx": -1}
+]

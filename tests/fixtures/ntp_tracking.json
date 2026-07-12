@@ -1,0 +1,12 @@
+{
+  "reference_id": "A29FC87B (ntp1.example.net)",
+  "stratum": 2,
+  "leap_status": "Normal",
+  "system_time_offset": 0.000012345,
+  "last_offset": 0.000008921,
+  "rms_offset": 0.000015003,
+  "root_delay": 0.002341,
+  "root_dispersion": 0.000512,
+  "frequency": -1.234,
+  "skew": 0.087
+}
