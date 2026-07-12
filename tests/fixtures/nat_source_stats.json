@@ -1,0 +1,4 @@
+[
+  {"rule": "100", "packets": 15234, "bytes": 2938472, "interface": "eth0", "source": "192.168.0.0/24", "translation": "masquerade"},
+  {"rule": "110", "packets": 892, "bytes": 71360, "interface": "eth0", "source": "10.0.0.0/8", "translation": "192.0.2.1"}
+]

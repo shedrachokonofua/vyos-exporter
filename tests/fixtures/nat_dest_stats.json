@@ -1,0 +1,3 @@
+[
+  {"rule": "10", "packets": 4501, "bytes": 512340, "interface": "eth0", "destination": "203.0.113.5", "translation": "10.0.0.5"}
+]
