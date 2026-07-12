@@ -98,11 +98,32 @@ async fn run_exporter(config_path: std::path::PathBuf) -> ExitCode {
         )
         .init();
 
-    // 3. Build source runner + clock.
-    let runner = Arc::new(vyos_exporter::sources::local::ProductionRunner::new(
-        config.sources.sudo_path.clone(),
-        config.router.max_concurrent_operations,
-    ));
+    // 3. Build source runner + clock. With `--features fixtures`, honor
+    //    VYOS_EXPORTER_FIXTURES_DIR to swap in the FixtureRunner (dev/smoke only;
+    //    the feature is never enabled in release artifacts shipped to a router).
+    let runner: Arc<dyn vyos_exporter::sources::SourceRunner> = {
+        #[cfg(feature = "fixtures")]
+        {
+            if let Ok(dir) = std::env::var("VYOS_EXPORTER_FIXTURES_DIR") {
+                tracing::warn!("using FixtureRunner rooted at {dir} (fixtures feature)");
+                Arc::new(vyos_exporter::sources::fixtures::FixtureRunner::new(
+                    std::path::PathBuf::from(dir),
+                ))
+            } else {
+                Arc::new(vyos_exporter::sources::local::ProductionRunner::new(
+                    config.sources.sudo_path.clone(),
+                    config.router.max_concurrent_operations,
+                ))
+            }
+        }
+        #[cfg(not(feature = "fixtures"))]
+        {
+            Arc::new(vyos_exporter::sources::local::ProductionRunner::new(
+                config.sources.sudo_path.clone(),
+                config.router.max_concurrent_operations,
+            ))
+        }
+    };
     let clock = Arc::new(vyos_exporter::clock::SystemClock);
 
     // 4. Construct all enabled collectors and register their render collectors.

@@ -29,3 +29,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Documentation**: example config, metric contract, observation schema,
   OTel filelog reference, ClickHouse reference model, README, CHANGELOG.
 - **Git hooks**: pre-push runs fmt + clippy + test.
+- **Packaging**: Nix flake `packages.default` (`buildRustPackage`, checked),
+  committed `Cargo.lock`, `deny.toml` dependency policy, GitLab CI
+  (fmt/clippy/test/deny/nix-build/contract), RSS smoke script, and
+  `--features fixtures` run mode (`VYOS_EXPORTER_FIXTURES_DIR`).
+- **Schema-compatibility gate** (REQ §18.4): golden byte-compare of the
+  serialized observation record against `tests/fixtures/schema/record_v1.json`.
+
+### Fixed
+
+- Post-review remediation: configured collector interval/timeout now honored;
+  metric staleness expiry; Kea `statistic-get-all` wire format; partial
+  snapshots; owner-only observation files (0700/0600); HTTP-task-death
+  liveness; check/runtime create-dir alignment; transactional multi-file
+  publish; surfaced state-store write failures; reachable `dhcp_lease_released`;
+  connectivity link-local/family-disappearance handling; service restarts as a
+  counter; firewall/NAT missing-table graceful `Exit` handling; removed no-op
+  `zone_matrix`; uniform millisecond timestamp precision; populated
+  `observation_file_bytes`; file-op timeouts; WAN-facing listener rejection.

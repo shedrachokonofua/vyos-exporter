@@ -1,5 +1,5 @@
 {
-  description = "vyos-exporter Rust development environment";
+  description = "vyos-exporter — Prometheus exporter and NDJSON observation pipeline for VyOS routers";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -15,6 +15,35 @@
       forAllSystems = nixpkgs.lib.genAttrs systems;
     in
     {
+      packages = forAllSystems (
+        system:
+        let
+          pkgs = import nixpkgs { inherit system; };
+          cargoToml = builtins.fromTOML (builtins.readFile ./Cargo.toml);
+        in
+        rec {
+          default = vyos-exporter;
+          vyos-exporter = pkgs.rustPlatform.buildRustPackage {
+            pname = "vyos-exporter";
+            version = cargoToml.package.version;
+
+            src = ./.;
+
+            cargoLock.lockFile = ./Cargo.lock;
+
+            # build.rs shells out to `git` for the revision but falls back to
+            # "unknown" when it is absent, so the Nix sandbox needs no git.
+            doCheck = true;
+
+            meta = {
+              description = cargoToml.package.description;
+              license = pkgs.lib.licenses.mit;
+              mainProgram = "vyos-exporter";
+            };
+          };
+        }
+      );
+
       devShells = forAllSystems (
         system:
         let
@@ -40,8 +69,6 @@
               gnutar
               gzip
               which
-              pkg-config
-              openssl
             ];
 
             RUST_BACKTRACE = "1";

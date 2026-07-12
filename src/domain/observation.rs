@@ -94,6 +94,52 @@ mod tests {
         }
     }
 
+    /// A fully-populated record locking the entire v1 schema shape (every field
+    /// present) for the golden byte-compare test.
+    fn golden_record() -> ObservationRecord {
+        let ts = Utc.timestamp_opt(1_752_278_483, 456_000_000).unwrap();
+        let mut attributes = serde_json::Map::new();
+        attributes.insert("lease_seconds".to_string(), serde_json::json!(43200));
+        attributes.insert("origin".to_string(), serde_json::json!("dynamic"));
+        ObservationRecord {
+            timestamp: ts,
+            schema_version: 1,
+            observation_id: "0123456789abcdef0123456789abcdef".to_string(),
+            snapshot_id: "01ARZ3NDEKTSV4RRFFQ69G5FAV".to_string(),
+            source_instance: Arc::from("gateway-1"),
+            source_type: "vyos_dhcp",
+            kind: "lease",
+            event: Some("dhcp_lease_started"),
+            ip_address: Some("192.168.1.100".to_string()),
+            mac_address: Some("aa:bb:cc:dd:ee:01".to_string()),
+            hostname: Some("laptop-1".to_string()),
+            interface: Some("eth1".to_string()),
+            network_segment: Some("LAN".to_string()),
+            pool: Some("LAN".to_string()),
+            state: Some("active".to_string()),
+            valid_from: ts,
+            valid_until: Some(Utc.timestamp_opt(1_752_321_683, 456_000_000).unwrap()),
+            confidence: "authoritative".to_string(),
+            attributes,
+        }
+    }
+
+    #[test]
+    fn test_record_v1_matches_golden_schema() {
+        // REQ §18.4 schema-compatibility gate: byte-compare the serialized record
+        // against the committed golden. A field rename/reorder/type change breaks
+        // this, forcing a deliberate golden bump (and a schema_version bump) so
+        // downstream ClickHouse/OTel consumers never silently drift.
+        let golden = include_str!("../../tests/fixtures/schema/record_v1.json");
+        let actual = serde_json::to_string_pretty(&golden_record()).unwrap();
+        assert_eq!(
+            actual,
+            golden.trim_end(),
+            "serialized record drifted from tests/fixtures/schema/record_v1.json; \
+             if intentional, bump schema_version and regenerate the golden"
+        );
+    }
+
     #[test]
     fn test_timestamps_serialize_with_millisecond_precision() {
         // A timestamp with nanosecond precision and one with zero sub-seconds

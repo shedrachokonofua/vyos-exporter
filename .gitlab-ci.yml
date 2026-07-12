@@ -1,0 +1,70 @@
+# CI for vyos-exporter. All Rust jobs run inside the pinned nix devShell so the
+# toolchain matches local pre-push exactly. Requires a runner with nix + flakes.
+stages:
+  - lint
+  - test
+  - package
+
+variables:
+  CARGO_TERM_COLOR: "always"
+
+.nix:
+  image: nixos/nix:latest
+  before_script:
+    - nix --version
+    - export NIX_CONFIG="experimental-features = nix-command flakes"
+
+fmt:
+  extends: .nix
+  stage: lint
+  script:
+    - nix develop -c cargo fmt --check
+
+clippy:
+  extends: .nix
+  stage: lint
+  script:
+    - nix develop -c cargo clippy --all-targets --all-features -- -D warnings
+
+test:
+  extends: .nix
+  stage: test
+  script:
+    - nix develop -c cargo test --all-features
+
+deny:
+  extends: .nix
+  stage: test
+  script:
+    - nix develop -c sh -c 'command -v cargo-deny >/dev/null || cargo install cargo-deny --locked'
+    - nix develop -c cargo deny check
+  allow_failure: true
+
+nix-build:
+  extends: .nix
+  stage: package
+  script:
+    - nix build .#packages.x86_64-linux.default
+    - ./result/bin/vyos-exporter --version
+
+# Contract tests need Docker (compose) + cargo. The scripts build seal_demo
+# themselves, so use a rust image with a docker-in-docker service. Manual: they
+# require a docker-capable runner and pull pinned OTel/ClickHouse images.
+contract:
+  stage: package
+  image: rust:1.96
+  services:
+    - docker:27-dind
+  variables:
+    DOCKER_HOST: "tcp://docker:2375"
+    DOCKER_TLS_CERTDIR: ""
+  tags:
+    - docker
+  before_script:
+    - apt-get update && apt-get install -y --no-install-recommends docker.io curl bash
+  script:
+    - bash tests/contract/otel_filelog.sh
+    - bash tests/contract/clickhouse_replay.sh
+  rules:
+    - when: manual
+  allow_failure: true
