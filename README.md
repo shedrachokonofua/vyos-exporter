@@ -18,11 +18,16 @@ cargo build --release
 nix build .#packages.x86_64-linux.default
 ```
 
-The GitLab `nix-package` job publishes the Nix-built `vyos-exporter` and
-`kea-helper` binaries as a 30-day `dist/` artifact for each successful
-pipeline. They are `x86_64-linux` package outputs; router deployment should
-continue to consume the Nix package/closure rather than treating the raw files
-as a standalone cross-platform bundle.
+`nix-package` remains a reproducible Nix package check and retains its output
+as a 30-day CI artifact. Router deployment consumes the separate, static
+`x86_64-unknown-linux-musl` release artifacts instead:
+
+- main publishes a convenience `latest` Generic Package;
+- an annotated `vX.Y.Z` tag publishes immutable GitLab Generic Package files
+  (`vyos-exporter-linux-amd64`, `kea-helper-linux-amd64`, and `SHA256SUMS`) and
+  creates a GitLab Release;
+- Aether pins the release version and SHA-256 values. It never consumes
+  `latest` or an expiring CI artifact.
 
 ## Run
 
