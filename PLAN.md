@@ -828,28 +828,27 @@ Integration tests are FLAT files directly under `tests/` (Cargo only auto-discov
 
 ## Phase 8.5 — OTel filelog + ClickHouse contract tests (REQ §18.3)
 
-These prove the repo-owned delivery contracts against pinned real components. They live in `tests/contract/` as shell scripts driven by docker compose — linux-only, run by a dedicated CI job, never by `cargo test`.
+These prove the repo-owned delivery contracts against pinned real components. They live in `tests/contract/` as Linux-only shell scripts driven by Docker. The CI job uses Docker-in-Docker named volumes so the scripts work when the Docker daemon runs in a separate service container; they never run through `cargo test`.
 
 1. `examples/seal_demo.rs` (cargo example, `--features fixtures`): runs one DHCP collector cycle against FixtureRunner and writes the sealed snapshot file(s) into a directory given as `argv[1]`. Deterministic input for both scripts.
-2. `tests/contract/compose.yaml`: `otel/opentelemetry-collector-contrib:<pinned tag — latest stable at execution time, then frozen>` and `clickhouse/clickhouse-server:<pinned tag likewise>`.
-3. `tests/contract/otel_filelog.sh`:
+2. `tests/contract/otel_filelog.sh`:
    - Renders the receiver config from `docs/otel-contract.md` with the ClickHouse exporter replaced by the `file` exporter (plus `file_storage` extension and the `filelog.allowFileDeletion` feature gate).
    - Runs `seal_demo` into the mounted observation dir; starts the collector.
    - Asserts: every NDJSON record appears in the file-exporter output with mapped timestamp and `log.source=vyos_observations` attributes; the sealed source file is deleted after consumption.
    - Restart case: seal TWO snapshot files, kill the collector after the first is consumed, restart with the same `file_storage` dir; assert the second file is consumed exactly once and nothing is re-emitted (offset persistence).
-4. `tests/contract/clickhouse_replay.sh`:
+3. `tests/contract/clickhouse_replay.sh`:
    - Applies the DDL from `docs/clickhouse.md` verbatim.
    - Inserts `seal_demo`'s records TWICE via `clickhouse-client ... FORMAT JSONEachRow` (simulating ambiguous-delivery replay).
    - Asserts `SELECT count() FROM network_observations FINAL` equals the unique record count, and the as-of example query returns exactly one row for the fixture lease.
-5. Each script exits non-zero on any failed assertion; both must pass in the `contract` CI job.
+4. Each script exits non-zero on any failed assertion; both must pass in their blocking contract CI jobs.
 
 Scope narrowing (deliberate, stated in docs/otel-contract.md): receiver *refusal*-retry and persistent-sending-queue recovery through the central Collector chain require the full Aether deployment and remain deployment-time verification items — the scripts above cover parsing, offset persistence, restart, delete-after-read, and ClickHouse replay idempotency, which are the repo-owned halves of REQ §18.3.
 
 ## Phase 9 — Nix flake, CI, dependency policy
 
-- `flake.nix`: inputs `nixpkgs`; outputs `packages.x86_64-linux.default` (and `.aarch64-darwin.default` for dev) via `rustPlatform.buildRustPackage` with `cargoLock.lockFile = ./Cargo.lock;`, `doCheck = true`; `devShells.default` with rustc/cargo/clippy/rustfmt. Commit `Cargo.lock` and `flake.lock`.
+- `flake.nix`: inputs `nixpkgs`; outputs `packages.x86_64-linux.default` (and `.aarch64-darwin.default` for dev) via `rustPlatform.buildRustPackage` with `cargoLock.lockFile = ./Cargo.lock;`, `doCheck = true`; `devShells.default` with rustc/cargo/clippy/rustfmt/cargo-deny. Commit `Cargo.lock` and `flake.lock`.
 - `deny.toml` (cargo-deny): advisories deny; licenses allow `MIT`, `Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Unicode-3.0`, `Zlib`; `bans.multiple-versions = "warn"`.
-- `.github/workflows/ci.yml`: on push/PR; jobs: `fmt` (`cargo fmt --check`), `clippy` (`cargo clippy --all-targets --all-features -- -D warnings`), `test` (`cargo test --all-features`), `deny` (`EmbarkStudios/cargo-deny-action`), `nix` (`DeterminateSystems/nix-installer-action` + `nix build .#packages.x86_64-linux.default`, ubuntu-latest); `contract` (ubuntu-latest: `cargo build --example seal_demo --features fixtures`, then `tests/contract/otel_filelog.sh` and `tests/contract/clickhouse_replay.sh`). Schema-compatibility (REQ §18.4): a unit test byte-compares a golden serialized record at `tests/fixtures/schema/record_v1.json` (bump requires deliberate golden update) — no extra CI job.
+- `.gitlab-ci.yml`: automatic blocking jobs for `fmt-check`, `clippy`, `unit-tests`, `integration-tests`, `dependency-policy`, `nix-package`, `contract-otel-filelog`, and `contract-clickhouse-replay`; the package job publishes the Nix-built binaries as a GitLab artifact. Schema-compatibility (REQ §18.4): a unit test byte-compares a golden serialized record at `tests/fixtures/schema/record_v1.json` (bump requires deliberate golden update) — no extra CI job.
 
 ## Critical anchors (greenfield — requirement sections instead of code)
 

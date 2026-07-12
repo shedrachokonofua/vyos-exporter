@@ -18,6 +18,12 @@ cargo build --release
 nix build .#packages.x86_64-linux.default
 ```
 
+The GitLab `nix-package` job publishes the Nix-built `vyos-exporter` and
+`kea-helper` binaries as a 30-day `dist/` artifact for each successful
+pipeline. They are `x86_64-linux` package outputs; router deployment should
+continue to consume the Nix package/closure rather than treating the raw files
+as a standalone cross-platform bundle.
+
 ## Run
 
 ```bash

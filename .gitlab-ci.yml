@@ -3,6 +3,7 @@
 stages:
   - lint
   - test
+  - integration
   - package
 
 variables:
@@ -14,7 +15,7 @@ variables:
     - nix --version
     - export NIX_CONFIG="experimental-features = nix-command flakes"
 
-fmt:
+fmt-check:
   extends: .nix
   stage: lint
   script:
@@ -26,45 +27,69 @@ clippy:
   script:
     - nix develop -c cargo clippy --all-targets --all-features -- -D warnings
 
-test:
+unit-tests:
   extends: .nix
   stage: test
   script:
-    - nix develop -c cargo test --all-features
+    - nix develop -c cargo test --all-features --lib
 
-deny:
+integration-tests:
   extends: .nix
   stage: test
   script:
-    - nix develop -c sh -c 'command -v cargo-deny >/dev/null || cargo install cargo-deny --locked'
+    - >
+      nix develop -c cargo test --all-features
+      --test e2e_emergency
+      --test e2e_isolation
+      --test e2e_metrics
+      --test e2e_observations
+      --test e2e_restart_no_phantom_events
+      --test e2e_shutdown
+
+dependency-policy:
+  extends: .nix
+  stage: test
+  script:
     - nix develop -c cargo deny check
-  allow_failure: true
 
-nix-build:
+nix-package:
   extends: .nix
   stage: package
   script:
     - nix build .#packages.x86_64-linux.default
     - ./result/bin/vyos-exporter --version
+    - mkdir -p dist
+    - cp -L result/bin/vyos-exporter result/bin/kea-helper dist/
+  artifacts:
+    name: "vyos-exporter-${CI_COMMIT_SHORT_SHA}"
+    paths:
+      - dist/
+    expire_in: 30 days
 
-# Contract tests need Docker (compose) + cargo. The scripts build seal_demo
-# themselves, so use a rust image with a docker-in-docker service. Manual: they
-# require a docker-capable runner and pull pinned OTel/ClickHouse images.
-contract:
-  stage: package
+# Contract tests need Docker-in-Docker + cargo. The scripts build seal_demo
+# themselves, so use a Rust image with a Docker-in-Docker service. They use
+# named Docker volumes so the tests work when the daemon is in a separate
+# service container.
+.contract:
+  stage: integration
   image: rust:1.96
   services:
-    - docker:27-dind
+    - name: docker:27-dind
+      alias: docker
   variables:
     DOCKER_HOST: "tcp://docker:2375"
     DOCKER_TLS_CERTDIR: ""
   tags:
     - docker
   before_script:
-    - apt-get update && apt-get install -y --no-install-recommends docker.io curl bash
+    - apt-get update && apt-get install -y --no-install-recommends docker.io bash
+
+contract-otel-filelog:
+  extends: .contract
   script:
     - bash tests/contract/otel_filelog.sh
+
+contract-clickhouse-replay:
+  extends: .contract
+  script:
     - bash tests/contract/clickhouse_replay.sh
-  rules:
-    - when: manual
-  allow_failure: true

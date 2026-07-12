@@ -109,6 +109,6 @@ service:
 
 Receiver *refusal*-retry and persistent-queue recovery through the central
 Collector chain require the full Aether deployment and remain deployment-time
-The repo's contract tests (planned in `tests/contract/otel_filelog.sh`, see
-the implementation plan) will cover parsing, offset persistence, restart,
-and delete-after-read — the repo-owned halves of REQ §18.3.
+The repo's contract test in `tests/contract/otel_filelog.sh` covers parsing,
+offset persistence, restart, and delete-after-read — the repo-owned halves of
+REQ §18.3.

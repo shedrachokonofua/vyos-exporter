@@ -59,6 +59,7 @@
               clippy
               rustfmt
               rust-analyzer
+              cargo-deny
               git
               bashInteractive
               coreutils
