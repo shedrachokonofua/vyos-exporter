@@ -1,0 +1,22 @@
+# Build artifacts
+/target/
+Cargo.lock
+
+# Nix
+/result
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Temporary
+*.tmp
+*.bak
+*.orig
