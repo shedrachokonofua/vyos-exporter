@@ -877,7 +877,7 @@ impl Collector for DhcpCollector {
 
         // Persist state only after a successful complete (non-partial) cycle.
         if is_complete {
-            let _ = ctx.state.store(
+            ctx.store_state(
                 self.name(),
                 &PrevState {
                     snapshot_id: meta.snapshot_id.to_string(),

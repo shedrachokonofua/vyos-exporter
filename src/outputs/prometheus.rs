@@ -79,6 +79,7 @@ pub struct SelfMetrics {
     pub observation_write_failures: Counter,
     pub observation_last_seal: Gauge,
     pub observation_staging_files: Gauge,
+    pub state_store_failures: Family<CollectorLabels, Counter>,
 }
 
 impl SelfMetrics {
@@ -222,6 +223,13 @@ impl SelfMetrics {
             observation_staging_files.clone(),
         );
 
+        let state_store_failures = Family::<CollectorLabels, Counter>::default();
+        registry.register(
+            "vyos_exporter_state_store_failures",
+            "Total failures persisting collector baseline state to disk",
+            state_store_failures.clone(),
+        );
+
         let metrics = SelfMetrics {
             build_info,
             collector_runs,
@@ -242,6 +250,7 @@ impl SelfMetrics {
             observation_write_failures,
             observation_last_seal,
             observation_staging_files,
+            state_store_failures,
         };
 
         // Initialize build info series in production registry

@@ -106,6 +106,26 @@ pub struct CollectorCtx {
     pub instance: Arc<str>,
 }
 
+impl CollectorCtx {
+    /// Persists a collector's baseline state, surfacing any write failure via a
+    /// warning log and the `vyos_exporter_state_store_failures` metric instead of
+    /// silently discarding it. A lost baseline corrupts the next cycle's
+    /// transition derivation, so the failure must be observable.
+    pub fn store_state<T: serde::Serialize>(
+        &self,
+        collector: &'static str,
+        state: &crate::outputs::state_store::PrevState<T>,
+    ) {
+        if let Err(e) = self.state.store(collector, state) {
+            tracing::warn!("collector {collector}: failed to persist state: {e}");
+            self.self_metrics
+                .state_store_failures
+                .get_or_create(&crate::outputs::prometheus::CollectorLabels { collector })
+                .inc();
+        }
+    }
+}
+
 /// Defines when observation records are emitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ObservationPolicy {
@@ -170,4 +190,61 @@ pub trait Collector: Send + Sync + 'static {
         ctx: &CollectorCtx,
         meta: &SnapshotMeta,
     ) -> Result<CycleReport, CollectorError>;
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::clock::FakeClock;
+    use crate::outputs::prometheus::{CollectorLabels, render};
+    use crate::outputs::state_store::PrevState;
+    use crate::sources::fixtures::FixtureRunner;
+    use prometheus_client::registry::Registry;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn test_store_state_failure_increments_metric() {
+        // Point the state store at a path whose parent is a regular file, so
+        // create_dir_all (and thus store) fails. The failure must surface as the
+        // state_store_failures metric, not be silently swallowed.
+        let tmp = tempfile::tempdir().unwrap();
+        let blocker = tmp.path().join("not-a-dir");
+        std::fs::write(&blocker, b"x").unwrap();
+        let broken_state_dir = blocker.join("state");
+
+        let mut registry = Registry::default();
+        let self_metrics = SelfMetrics::new(&mut registry);
+        let ctx = CollectorCtx {
+            runner: Arc::new(FixtureRunner::new(
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures"),
+            )),
+            clock: Arc::new(FakeClock::new(chrono::Utc::now())),
+            observations: None,
+            state: Arc::new(StateStore::new(broken_state_dir)),
+            self_metrics: self_metrics.clone(),
+            instance: Arc::from("test"),
+        };
+
+        let state = PrevState {
+            snapshot_id: "s".to_string(),
+            completed_at: chrono::Utc::now(),
+            status: crate::domain::snapshot::SnapshotStatus::Complete,
+            data: 0u8,
+        };
+        ctx.store_state("dhcp", &state);
+
+        // Metric registered and incremented for this collector.
+        let hint = AtomicUsize::new(0);
+        let out = render(&registry, &hint);
+        assert!(
+            out.contains("vyos_exporter_state_store_failures"),
+            "metric absent:\n{out}"
+        );
+        let count = self_metrics
+            .state_store_failures
+            .get_or_create(&CollectorLabels { collector: "dhcp" })
+            .get();
+        assert_eq!(count, 1, "expected one recorded state-store failure");
+    }
 }

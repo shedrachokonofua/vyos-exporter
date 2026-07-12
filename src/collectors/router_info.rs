@@ -291,7 +291,7 @@ impl Collector for RouterInfoCollector {
             }
 
             // Persist the new revision only after a successful cycle.
-            let _ = ctx.state.store(
+            ctx.store_state(
                 self.name(),
                 &PrevState {
                     snapshot_id: meta.snapshot_id.to_string(),

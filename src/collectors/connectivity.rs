@@ -708,7 +708,7 @@ impl Collector for ConnectivityCollector {
         // Only persist the baseline when ip addr succeeded; a transient failure
         // must not erase the prior complete baseline (global rule).
         if is_complete && addr_ok {
-            let _ = ctx.state.store(
+            ctx.store_state(
                 self.name(),
                 &PrevState {
                     snapshot_id: meta.snapshot_id.to_string(),

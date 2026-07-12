@@ -501,7 +501,7 @@ impl Collector for SuricataCollector {
         }
 
         if let (true, Some(loaded)) = (is_complete, rules_loaded) {
-            let _ = ctx.state.store(
+            ctx.store_state(
                 self.name(),
                 &PrevState {
                     snapshot_id: meta.snapshot_id.to_string(),

@@ -52,6 +52,7 @@ on collector failure, not on an empty pool.
 | `vyos_exporter_observation_data_loss_records_total` | counter | — | Records lost to emergency deletion |
 | `vyos_exporter_observation_file_bytes` | gauge | — | Bytes in the last sealed file |
 | `vyos_exporter_observation_staging_quarantined_total` | counter | — | Staging files quarantined on startup |
+| `vyos_exporter_state_store_failures_total` | counter | `collector` | Failures persisting collector baseline state to disk |
 
 ## Collector metrics
 
