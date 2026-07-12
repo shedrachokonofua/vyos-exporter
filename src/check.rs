@@ -244,14 +244,23 @@ async fn check_observation_directory(config: &Config, results: &mut Vec<CheckRes
     }
     let dir = &config.observations.directory;
     if !dir.exists() {
-        results.push(CheckResult {
-            name: "observation-directory",
-            status: CheckStatus::Fail,
-            detail: format!(
-                "{} does not exist (check does not create dirs)",
-                dir.display()
-            ),
-        });
+        // The runtime create_dir_all's this directory at startup, so an absent
+        // dir with a writable parent is not fatal — mirror the runtime gate and
+        // check_state_directory instead of failing a valid deployment.
+        let parent = dir.parent().unwrap_or_else(|| Path::new("/"));
+        if parent.exists() && try_write_probe(parent) {
+            results.push(CheckResult {
+                name: "observation-directory",
+                status: CheckStatus::Ok,
+                detail: format!("will create {}", dir.display()),
+            });
+        } else {
+            results.push(CheckResult {
+                name: "observation-directory",
+                status: CheckStatus::Fail,
+                detail: format!("parent {} not writable", parent.display()),
+            });
+        }
         return;
     }
     // Probe: create/fsync/delete check-probe{staging_suffix}. RAII guard ensures
@@ -496,6 +505,33 @@ services = ["vyos-firewall.service"]
         assert!(all_ok(&results), "failures: {results:?}");
         // No observation file created.
         assert!(!obs_dir.join("check-probe.tmp").exists());
+    }
+
+    #[tokio::test]
+    async fn test_check_absent_obs_dir_passes_like_runtime() {
+        // The runtime create_dir_all's the observation directory at startup, so
+        // an absent dir with a writable parent must NOT fail the check.
+        let tmp = tempfile::tempdir().unwrap();
+        let state_dir = tmp.path().join("state");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        let obs_dir = tmp.path().join("obs-not-yet"); // does not exist
+        let config_path = tmp.path().join("config.toml");
+        std::fs::write(
+            &config_path,
+            valid_config(&state_dir, Some(&obs_dir), "127.0.0.1:0"),
+        )
+        .unwrap();
+
+        let runner = FixtureRunner::new(fixtures_dir());
+        let results = run_checks(&config_path, &runner).await;
+        let obs = results
+            .iter()
+            .find(|r| r.name == "observation-directory")
+            .expect("observation-directory check present");
+        assert_eq!(obs.status, CheckStatus::Ok, "detail: {}", obs.detail);
+        assert!(obs.detail.contains("will create"));
+        // The check must not have created the directory.
+        assert!(!obs_dir.exists());
     }
 
     #[tokio::test]

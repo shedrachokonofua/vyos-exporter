@@ -349,12 +349,18 @@ async fn write_files(
         }
     }
 
-    // Atomically rename
-    for (i, tmp_path) in tmp_paths.iter().enumerate() {
-        if let Err(e) = tokio::fs::rename(tmp_path, &sealed_paths[i]).await {
-            // Best effort cleanup of remaining tmp files
-            let _ = tokio::fs::remove_file(tmp_path).await;
-            cleanup_tmps(&tmp_paths[i + 1..]).await;
+    // Publish atomically as a set. rename() is atomic per-file but not across
+    // files, so on any failure we roll back the renames already done (moving the
+    // sealed files back to their .tmp names) and then clean everything up. A
+    // consumer therefore never sees a partial multi-file snapshot: either all
+    // chunks (with the final control record) appear, or none do.
+    for i in 0..tmp_paths.len() {
+        if let Err(e) = tokio::fs::rename(&tmp_paths[i], &sealed_paths[i]).await {
+            // Roll back the chunks already published in this snapshot.
+            for j in 0..i {
+                let _ = tokio::fs::rename(&sealed_paths[j], &tmp_paths[j]).await;
+            }
+            cleanup_tmps(&tmp_paths).await;
             return Err(WriteError::Failed(format!(
                 "failed to rename staging file: {e}"
             )));
@@ -766,6 +772,66 @@ mod tests {
             .expect("sealed file");
         let mode = sealed.metadata().unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "sealed file must be owner-only, got {mode:o}");
+    }
+
+    #[tokio::test]
+    async fn test_multifile_publish_rolls_back_on_partial_failure() {
+        // Two chunks (max_records_per_file=1, 2 records). Pre-create a NON-EMPTY
+        // directory at the second chunk's sealed path so its rename fails with
+        // ENOTEMPTY. The publish must roll back the first chunk's rename, leaving
+        // NO sealed .ndjson files — a consumer never sees a partial snapshot.
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        let mut reg = Registry::default();
+        let metrics = SelfMetrics::new(&mut reg);
+        let meta = test_meta();
+        let records = vec![empty_record(&meta), empty_record(&meta)];
+
+        let millis = meta.started_at.timestamp_millis();
+        let blocker = dir.join(format!(
+            "{}-{}-{}-0002.ndjson",
+            meta.source_instance, millis, meta.snapshot_id
+        ));
+        std::fs::create_dir_all(&blocker).unwrap();
+        std::fs::write(blocker.join("occupied"), b"x").unwrap();
+
+        let result = handle_write(
+            &meta,
+            meta.started_at,
+            records,
+            &dir,
+            ".tmp",
+            ".ndjson",
+            &metrics,
+            1,
+        )
+        .await;
+        assert!(result.is_err(), "publish should fail on the blocked rename");
+
+        // No sealed .ndjson FILES leaked (the blocker dir shares the .ndjson
+        // suffix but is a directory).
+        let sealed_files = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.path().to_string_lossy().ends_with(".ndjson")
+                    && e.file_type().map(|t| t.is_file()).unwrap_or(false)
+            })
+            .count();
+        assert_eq!(
+            sealed_files, 0,
+            "no sealed files should remain after rollback"
+        );
+        // No staging .tmp files leaked either.
+        let tmp_files = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().to_string_lossy().ends_with(".tmp"))
+            .count();
+        assert_eq!(
+            tmp_files, 0,
+            "no staging files should remain after rollback"
+        );
     }
 
     #[tokio::test]
