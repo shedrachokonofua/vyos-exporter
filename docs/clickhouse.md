@@ -19,14 +19,14 @@ CREATE TABLE network_observations
     source_instance String,
     source_type     LowCardinality(String),
     kind            LowCardinality(String),
-    event           Nullable(LowCardinality(String)),
+    event           LowCardinality(Nullable(String)),
     ip_address      Nullable(String),  -- IPv4 or IPv6; not typed (see note)
     mac_address     Nullable(String),
     hostname        Nullable(String),
-    interface       Nullable(LowCardinality(String)),
-    network_segment Nullable(LowCardinality(String)),
-    pool            Nullable(LowCardinality(String)),
-    state           Nullable(LowCardinality(String)),
+    interface       LowCardinality(Nullable(String)),
+    network_segment LowCardinality(Nullable(String)),
+    pool            LowCardinality(Nullable(String)),
+    state           LowCardinality(Nullable(String)),
     valid_from      DateTime64(3),
     valid_until     Nullable(DateTime64(3)),
     confidence      LowCardinality(String),
@@ -68,7 +68,7 @@ CREATE TABLE network_snapshots
     completed_at    DateTime64(3),
     status          LowCardinality(String),
     record_count    UInt32,
-    error_class     Nullable(LowCardinality(String)),
+    error_class     LowCardinality(Nullable(String)),
     source_revision Nullable(String),
     observation_id  String
 )

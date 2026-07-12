@@ -1,0 +1,23 @@
+# vyos-exporter contract test compose stack
+# Used by tests/contract/otel_filelog.sh and tests/contract/clickhouse_replay.sh
+# Linux-only; run via the contract CI job, never by cargo test.
+
+services:
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.111.0
+    volumes:
+      - ./otel-config.yaml:/etc/otelcol/config.yaml:ro
+      - ./observations:/observations:ro
+      - ./otel-storage:/otel-storage
+    command: ["--config=/etc/otelcol/config.yaml", "--feature-gates=+filelog.allowFileDeletion"]
+    ports:
+      - "4318:4318"
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8
+    volumes:
+      - ./clickhouse-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - ./observations:/observations:ro
+    ports:
+      - "8123:8123"
+      - "9000:9000"

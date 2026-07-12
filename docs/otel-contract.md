@@ -22,7 +22,7 @@ receivers:
       enabled: true
       max_elapsed_time: 0  # retry indefinitely
     # Feature gate required for delete_after_read on all platforms.
-    # Set via command line: --feature-gate=+filelog.allowFileDeletion
+    # Set via command line: --feature-gates=+filelog.allowFileDeletion
     operators:
       - type: json_parser
         parse_from: body
