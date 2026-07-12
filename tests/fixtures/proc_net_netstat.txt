@@ -1,0 +1,4 @@
+TcpExt: SyncookiesSent SyncookiesRecv SyncookiesFailed EmbryonicRsts PruneCalled TCPTimeouts ListenOverflows ListenDrops
+TcpExt: 0 0 0 0 0 512 8 15
+IpExt: InNoRoutes InTruncatedPkts InMcastPkts OutMcastPkts InBcastPkts OutBcastPkts
+IpExt: 0 0 1200 340 45 12

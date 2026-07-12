@@ -1,0 +1,5 @@
+[
+  {"dst": "default", "gateway": "203.0.113.1", "dev": "eth0", "protocol": "static"},
+  {"dst": "192.168.1.0/24", "dev": "eth1", "protocol": "kernel", "scope": "link"},
+  {"dst": "10.0.0.0/8", "gateway": "192.168.1.254", "dev": "eth1", "protocol": "bgp"}
+]

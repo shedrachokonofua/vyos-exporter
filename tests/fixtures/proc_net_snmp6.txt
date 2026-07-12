@@ -1,0 +1,5 @@
+Ip6InReceives                   	54321
+Ip6InDiscards                   	7
+Ip6FragFails                    	2
+Udp6RcvbufErrors                	4
+Udp6SndbufErrors                	1

@@ -1,0 +1,6 @@
+[
+  {"ifname": "lo", "operstate": "UNKNOWN", "flags": ["LOOPBACK","UP"], "stats64": {"rx": {"packets": 10, "bytes": 800, "errors": 0, "dropped": 0}, "tx": {"packets": 10, "bytes": 800, "errors": 0, "dropped": 0}}},
+  {"ifname": "eth0", "operstate": "UP", "flags": ["BROADCAST","MULTICAST","UP","LOWER_UP"], "carrier_changes": 2, "stats64": {"rx": {"packets": 152340, "bytes": 210493822, "errors": 1, "dropped": 3}, "tx": {"packets": 148221, "bytes": 33847221, "errors": 0, "dropped": 0}}},
+  {"ifname": "eth1", "operstate": "DOWN", "flags": ["BROADCAST","MULTICAST"], "carrier_changes": 5, "stats64": {"rx": {"packets": 0, "bytes": 0, "errors": 0, "dropped": 0}, "tx": {"packets": 0, "bytes": 0, "errors": 0, "dropped": 0}}},
+  {"ifname": "veth1234", "operstate": "UP", "flags": ["UP"], "stats64": {"rx": {"packets": 5, "bytes": 400, "errors": 0, "dropped": 0}, "tx": {"packets": 5, "bytes": 400, "errors": 0, "dropped": 0}}}
+]
