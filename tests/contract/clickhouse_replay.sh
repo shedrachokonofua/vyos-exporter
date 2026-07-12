@@ -30,14 +30,14 @@ trap cleanup EXIT
 clickhouse_query() {
   local query="$1"
 
-  curl --fail --silent --show-error --get \
+  curl --fail-with-body --silent --show-error --get \
     --user "$CLICKHOUSE_USER:$CLICKHOUSE_PASSWORD" \
     --data-urlencode "query=$query" \
     "$CLICKHOUSE_URL/"
 }
 
 clickhouse_request() {
-  curl --fail --silent --show-error \
+  curl --fail-with-body --silent --show-error \
     --user "$CLICKHOUSE_USER:$CLICKHOUSE_PASSWORD" \
     "$@"
 }
