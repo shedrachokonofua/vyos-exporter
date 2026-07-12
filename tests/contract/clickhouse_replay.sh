@@ -27,19 +27,43 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# All ClickHouse traffic goes through this helper. curl's --fail throws the
+# response body away, so on failure we instead capture body + status code and
+# print ClickHouse's exception text to stderr. That keeps errors visible in the
+# job log even when a caller captures stdout via $(...), which otherwise
+# swallows the body and leaves only a bare "curl: (22)".
+clickhouse_http() {
+  local response status body
+
+  if ! response="$(curl --silent --show-error \
+    --user "$CLICKHOUSE_USER:$CLICKHOUSE_PASSWORD" \
+    --write-out '\n%{http_code}' \
+    "$@")"; then
+    echo "ClickHouse request failed at transport level: curl $*" >&2
+    return 1
+  fi
+
+  status="${response##*$'\n'}"
+  body="${response%$'\n'*}"
+  if [[ "$status" != 2* ]]; then
+    echo "ClickHouse returned HTTP $status for: curl $*" >&2
+    printf '%s\n' "$body" >&2
+    return 1
+  fi
+
+  printf '%s' "$body"
+}
+
 clickhouse_query() {
   local query="$1"
 
-  curl --fail-with-body --silent --show-error --get \
-    --user "$CLICKHOUSE_USER:$CLICKHOUSE_PASSWORD" \
+  clickhouse_http --get \
     --data-urlencode "query=$query" \
     "$CLICKHOUSE_URL/"
 }
 
 clickhouse_request() {
-  curl --fail-with-body --silent --show-error \
-    --user "$CLICKHOUSE_USER:$CLICKHOUSE_PASSWORD" \
-    "$@"
+  clickhouse_http "$@"
 }
 
 clickhouse_mutation() {
