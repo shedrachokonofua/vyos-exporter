@@ -1,0 +1,8 @@
+{
+  "message": {
+    "pkts": 15234567,
+    "drop": 1203,
+    "invalid-checksums": 17
+  },
+  "return": "OK"
+}

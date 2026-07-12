@@ -1,0 +1,10 @@
+{
+  "message": {
+    "uptime": 86400,
+    "capture": {"kernel_packets": 15234567, "kernel_drops": 1203},
+    "decoder": {"pkts": 15234000, "invalid": 45},
+    "detect": {"alert": 892, "alert_queue_overflow": 0, "alerts_suppressed": 3},
+    "flow": {"memuse": 33554432, "memcap": 0, "emerg_mode_entered": 0}
+  },
+  "return": "OK"
+}
