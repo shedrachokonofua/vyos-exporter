@@ -154,6 +154,8 @@ Zeek and Suricata remain responsible for rich network-flow and security-event te
 - WAN, PPPoE, default-route, and interface state.
 - Selected router service health.
 - Suricata operational telemetry and event-stream freshness.
+- DNS forwarding, NTP synchronization, and kernel dataplane health.
+- Router resource, filesystem, and time-synchronization health.
 - VyOS version, boot, and configuration-state information.
 - Prometheus output.
 - Versioned append-only NDJSON observation output with safe rotation and retention.
@@ -226,6 +228,9 @@ It shall collect:
 - Lease additions, renewals, expiration, release, and disappearance as derived state transitions.
 - Static mappings visible in VyOS, distinguished from dynamic leases.
 - DHCP service status and collection freshness.
+- DHCP protocol counters including received, sent, discover, offer, request, acknowledgement, negative acknowledgement, release, decline, parse failure, and receive-drop counts.
+- Allocation failures, reservation conflicts, declined addresses, reclaimed leases, and lease reuse counters globally and by bounded subnet or pool.
+- Identity-quality gauges: active leases with and without hostname, active leases with valid MAC address, and the ratio of leases resolvable to a useful device identity.
 
 The collector shall emit one normalized lease observation per lease per successful snapshot. It shall support a complete-snapshot marker so consumers can distinguish “record absent from a complete snapshot” from “collection failed.”
 
@@ -242,6 +247,8 @@ It shall collect:
 
 Neighbor observations shall carry a lower identity confidence than authoritative DHCP leases but may fill gaps for statically addressed or otherwise unleased devices.
 
+Only entries containing a link-layer address shall produce identity observations. Incomplete, failed, probe, and other entries without a MAC address shall remain aggregate operational metrics; they shall not create phantom devices.
+
 ### 8.5 Firewall collector
 
 The firewall collector shall export:
@@ -251,6 +258,7 @@ The firewall collector shall export:
 - Default-action counters where VyOS exposes them.
 - Counter reset detection or router-boot context sufficient to interpret resets.
 - Aggregate drop and reject activity suitable for dashboards and alerts.
+- An aggregate zone-to-zone traffic matrix derived from stable ruleset and jump topology, with packets, bytes, accepts, drops, and rejects by bounded source-zone, destination-zone, family, and action.
 
 Rule descriptions may be exported only when they are configured, bounded, and stable. Free-form packet attributes and endpoint addresses shall not become metric labels.
 
@@ -270,7 +278,7 @@ The conntrack collector shall export:
 - Current entry count.
 - Configured or kernel capacity limit.
 - Utilization ratio.
-- Insert failures and dropped entries when exposed.
+- Insert failures, drops, early drops, invalid entries, table errors, search restarts, hash clashes, and overlong chains when exposed.
 - Entry counts by bounded protocol and connection state where useful.
 - Relevant table or subsystem errors.
 
@@ -287,6 +295,7 @@ The connectivity collectors shall export:
 - WAN address-change events as observations.
 - Selected route counts and neighbor/session state needed to explain reachability.
 - RX/TX error and drop counters where they provide router-specific value.
+- Kernel IP discard, fragmentation failure, TCP retransmit and timeout, listen overflow/drop, UDP buffer error, and softnet drop/time-squeeze counters as bounded dataplane-health metrics.
 
 Configuration shall identify which interfaces and routing tables represent WAN and other important roles.
 
@@ -302,6 +311,8 @@ The service collector shall report operational state for an allowlist of service
 
 For each configured service it shall expose running state, failed state, restart count where available, and last state transition. Service names are configuration-bound and therefore acceptable labels.
 
+The allowlist shall be configuration-aware: a service is expected only when the corresponding VyOS feature is configured or it is explicitly marked required. Installed-but-unused units and known optional companion units shall not page merely because systemd reports them failed.
+
 ### 8.10 Suricata operational collector
 
 This collector shall report the health of Suricata as a router workload without duplicating its event feed.
@@ -312,6 +323,7 @@ It shall collect, where available:
 - Kernel, capture, and internal drop counters.
 - Engine uptime and reload state.
 - Loaded rule count and rule-update age.
+- Failed rule count, alert count, alert-queue overflow, suppressed alerts, emergency-mode transitions, flow-memcap pressure, and invalid or truncated decoder traffic.
 - EVE output last-write time and age.
 - Parse, output, and stream errors exposed by Suricata statistics.
 
@@ -326,7 +338,19 @@ This collector shall export:
 - A non-secret configuration revision or normalized hash suitable for change detection.
 - Configuration-change observations containing time and revision, without storing secrets or full configuration content.
 
-### 8.12 LLDP and topology collector
+### 8.12 DNS, NTP, resource, and dataplane-health collectors
+
+The exporter shall provide small, bounded collectors for router health that directly affects the trustworthiness or availability of network telemetry:
+
+- DNS forwarding cache entries, configured maximum, cache bytes, service state, and query/error/cache-hit counters where the installed backend exposes them safely.
+- NTP synchronization state, selected-source presence, stratum, system and last offset, RMS offset, root delay, root dispersion, frequency error, skew, source reachability, and last-receive age.
+- Memory total and available bytes, filesystem capacity and free bytes for persistent writable filesystems, system load, and router uptime.
+- Route counts by address family and bounded route source, including RIB/FIB divergence and offload/trap counts when exposed.
+- Kernel and interface dataplane counters needed to distinguish upstream loss, forwarding pressure, and local telemetry blind spots.
+
+Read-only filesystems that are intentionally full by construction, including the active VyOS squashfs image, shall be excluded from capacity alerts. Metrics shall focus on writable persistence and observation-delivery filesystems.
+
+### 8.13 LLDP and topology collector
 
 When enabled, this collector shall produce observations for router-visible LLDP neighbors:
 
@@ -372,6 +396,13 @@ The exact set will be finalized against available VyOS output, but the public na
 vyos_dhcp_pool_addresses{pool,state}
 vyos_dhcp_pool_utilization_ratio{pool}
 vyos_dhcp_leases{pool,state}
+vyos_dhcp_packets_total{message,direction}
+vyos_dhcp_receive_drops_total
+vyos_dhcp_parse_failures_total
+vyos_dhcp_allocation_failures_total{reason}
+vyos_dhcp_reservation_conflicts_total{pool}
+vyos_dhcp_declined_addresses{pool}
+vyos_dhcp_identity_coverage_ratio
 
 vyos_firewall_rule_packets_total{family,ruleset,rule,action}
 vyos_firewall_rule_bytes_total{family,ruleset,rule,action}
@@ -383,11 +414,18 @@ vyos_conntrack_entries
 vyos_conntrack_limit
 vyos_conntrack_utilization_ratio
 vyos_conntrack_insert_failed_total
+vyos_conntrack_drops_total{reason}
+vyos_conntrack_errors_total{reason}
 
 vyos_interface_up{interface,role}
 vyos_pppoe_up{interface}
 vyos_pppoe_session_uptime_seconds{interface}
 vyos_default_route_present{family,table}
+vyos_route_entries{family,source,plane}
+vyos_interface_packets_total{interface,direction}
+vyos_interface_drops_total{interface,direction}
+vyos_interface_errors_total{interface,direction}
+vyos_kernel_network_events_total{family,event}
 
 vyos_service_up{service}
 vyos_service_restarts_total{service}
@@ -396,6 +434,24 @@ vyos_suricata_capture_packets_total
 vyos_suricata_capture_drops_total
 vyos_suricata_eve_last_write_timestamp_seconds
 vyos_suricata_rules_loaded
+vyos_suricata_rules_failed
+vyos_suricata_alert_queue_overflow_total
+vyos_suricata_alerts_suppressed_total
+vyos_suricata_flow_memuse_bytes
+vyos_suricata_flow_memcap_events_total
+
+vyos_dns_cache_entries
+vyos_dns_cache_limit
+vyos_dns_cache_bytes
+
+vyos_ntp_synchronized
+vyos_ntp_stratum
+vyos_ntp_system_offset_seconds
+vyos_ntp_root_dispersion_seconds
+vyos_ntp_source_reachable{source_slot,selected}
+
+vyos_memory_bytes{state}
+vyos_filesystem_bytes{filesystem,state}
 
 vyos_system_info{version,release}
 vyos_config_unsaved_changes
@@ -415,6 +471,7 @@ The following shall not be metric labels:
 - Flow tuples
 - Error messages
 - Arbitrary command output
+- NTP source addresses or names
 
 ## 10. Network observations
 
@@ -426,6 +483,19 @@ An observation is a structured statement that a source reported a fact at a part
 - The router neighbor table associated an IP and MAC on interface `eth1.7`.
 - LLDP reported a switch port adjacent to a router interface.
 - The WAN address changed from one value to another.
+
+The initial event vocabulary shall also support derived state transitions where both sides are known:
+
+- `dhcp_lease_started`, `dhcp_lease_renewed`, `dhcp_lease_released`, `dhcp_lease_expired`, and `dhcp_lease_disappeared`
+- `device_neighbor_appeared`, `device_neighbor_changed`, and `device_neighbor_disappeared`
+- `wan_address_changed`, `default_route_changed`, and `pppoe_session_changed`
+- `service_state_changed` and `ntp_sync_changed`
+- `suricata_ruleset_reloaded` and `telemetry_blind_spot_started` or `telemetry_blind_spot_resolved`
+- `firewall_policy_revision_changed` and `router_configuration_revision_changed`
+- `lldp_neighbor_appeared`, `lldp_neighbor_changed`, and `lldp_neighbor_disappeared`
+- `observation_delivery_gap`
+
+Snapshot evidence remains the source of truth. Derived transition events are conveniences produced from consecutive complete snapshots and persisted exporter state; a restart, failed snapshot, or missing predecessor shall never invent a disappearance event. Events shall include the triggering source snapshot IDs and prior/new state needed for auditability.
 
 Observations are append-oriented evidence. They are not immediately collapsed into a single permanent device identity. Consumers can resolve current or historical identity from the evidence and its confidence.
 
@@ -599,6 +669,26 @@ The exporter shall prefer sources in this order where they provide equivalent fa
 3. VyOS operational commands with structured output.
 4. Narrow, fixture-tested parsers for human-readable operational output when no structured source exists.
 
+The initial source map is:
+
+| Subsystem | Preferred local source | Compatibility fallback |
+|---|---|---|
+| Interfaces, addresses, routes, neighbors | Linux rtnetlink/netlink | Exact `ip -j` or VyOS operational query |
+| Interface errors and link state | netlink plus procfs/sysfs counters | VyOS interface operational query |
+| DHCP leases | VyOS raw DHCP operation backed by Kea, returning machine-readable JSON | Narrow read-only Kea adapter when additional fields are required |
+| DHCP pools, statistics, and static mappings | VyOS raw DHCP operations plus a read-only Kea statistics adapter | Narrow parser around a scoped operational/configuration query |
+| Firewall and NAT counters | nftables netlink or `nft --json` through a read-only adapter | VyOS firewall/NAT operational query for metadata not represented by nftables |
+| Conntrack | netfilter conntrack interface plus procfs capacity/error counters | Exact local conntrack operational query |
+| WAN, PPPoE, and default route | netlink plus the relevant local session/control interface | Narrow VyOS operational query |
+| Service state | systemd D-Bus | Exact `systemctl show` property query |
+| Suricata health | Supported Suricata Unix socket and statistics output | Bounded parser for the installed statistics file/output |
+| VyOS version and configuration state | Scoped local VyOS operational/configuration query | Versioned parser for documented `show` output |
+| DNS forwarding | VyOS raw operation where available, otherwise scoped backend statistics | Narrow parser for the bounded VyOS statistics table |
+| NTP | VyOS raw NTP tracking and source operations | Chrony control output through a fixed adapter |
+| Memory, filesystems, kernel network health | procfs/sysfs plus `statvfs` and netlink | Exact bounded local utilities returning machine-readable output |
+
+The VyOS HTTPS API is not an initial runtime dependency. The exporter already runs locally, while the API supports configuration mutation and its keys are not scoped to a read-only subset. A future API adapter may be added for remote or multi-router deployment without changing collector domain contracts.
+
 Source selection is per collector. The transport abstraction shall keep collectors independent of the underlying local source so a future VyOS API or improved structured interface does not change domain records, metrics, or observation contracts.
 
 ### 12.2 Local operation adapters
@@ -614,6 +704,8 @@ Local reads and commands shall be defined as compiled typed operations, never ar
 - Parser/schema version.
 
 Where a source requires privilege, the service shall use the narrowest practical mechanism: read-only group membership, a specific capability, a root-owned helper exposing an enumerated operation, or an exact sudoers rule. The main HTTP and scheduling process shall not run as root.
+
+The installed Kea control socket is not itself a read-only interface: it accepts lease mutation, configuration replacement, DHCP disable, and shutdown commands in addition to statistics queries. The exporter account shall not receive unrestricted access to that socket. If direct Kea statistics are needed, a root-owned adapter shall accept only fixed read operations such as statistics, status, version, configuration hash, and bounded lease enumeration, reject caller-supplied command names, and return a reduced schema. The same principle applies to the privileged nftables netlink interface and the Suricata command socket.
 
 ### 12.3 Collection behavior
 
@@ -689,6 +781,24 @@ wan_interfaces = ["pppoe0"]
 enabled = true
 interval = "30s"
 services = ["kea-dhcp4-server", "dnsmasq", "suricata", "otelcol", "sshd"]
+
+[collectors.time]
+enabled = true
+interval = "30s"
+
+[collectors.system]
+enabled = true
+interval = "30s"
+persistent_filesystems = ["/"]
+
+[collectors.dns]
+enabled = true
+interval = "60s"
+
+[collectors.suricata]
+enabled = true
+interval = "30s"
+interface = "eth1"
 ```
 
 Startup validation shall reject unknown required fields, invalid intervals, unwritable observation paths, unsafe suffixes, invalid sealing/emergency bounds, and incompatible collector combinations with actionable errors.
@@ -747,7 +857,9 @@ Initial defaults:
 | Collector class | Default interval | Purpose |
 |---|---:|---|
 | Connectivity and services | 30 seconds | Fast outage detection |
+| NTP, resource, and dataplane health | 30 seconds | Detect router or telemetry trust failures |
 | Firewall, NAT, conntrack | 30 seconds | Counter and capacity trends |
+| DNS forwarding | 1 minute | Cache and resolver health |
 | Neighbor state | 1 minute | Device presence and identity support |
 | DHCP leases and pools | 5 minutes | Address ownership history |
 | LLDP and topology | 5 minutes | Slowly changing topology |
@@ -937,6 +1049,11 @@ The Aether repository shall own:
 - Firewall and NAT rule activity.
 - Router service state and restarts.
 - Suricata packet processing, drops, rule age, and EVE freshness.
+- Suricata recent capture-drop ratio, decoder invalid/truncation rate, rules loaded/failed, alert-queue overflow, suppression, and flow-memcap pressure.
+- NTP synchronization, selected-source health, offset, dispersion, and reachability.
+- Writable filesystem headroom, available memory, load, interface error/drop rates, route counts, and kernel network-health rates.
+- Firewall zone-to-zone traffic and policy-action matrix.
+- DHCP protocol health, allocation failures, declines, conflicts, and identity coverage.
 - Recent router configuration and address-change observations.
 
 ### 20.3 Device identity dashboard
@@ -960,7 +1077,13 @@ The Aether repository shall own:
 - Default route absent.
 - Important router service down or restart-looping.
 - Suricata capture drops increasing.
+- Suricata recent capture-drop ratio above a sustained threshold, alert queue overflowing, rule failures increasing, or flow memcap/emergency mode entered.
 - EVE output stale.
+- NTP unsynchronized, no selected source, source reach lost, or offset/dispersion above threshold.
+- Writable persistence or observation filesystem headroom low; available memory critically low or sustained load excessive.
+- Interface or kernel drops, softnet time-squeeze, IP fragmentation failures, listen drops, or UDP buffer errors increasing materially.
+- DHCP parse/drop/allocation/conflict/decline counters increasing, or identity coverage falling below its expected baseline.
+- Firewall or NAT activity disappears unexpectedly on an otherwise active path.
 - VyOS configuration changed or unsaved changes persist.
 
 ## 21. Milestones
@@ -1064,7 +1187,54 @@ The following decisions define the initial project:
 | Argos behavior | Additive as-of identity enrichment; finding identity stays stable |
 | Infrastructure ownership | Router installation, systemd, file mounts, OTel offsets/queues/routing, ClickHouse credentials/DDL, scraping, dashboards, and alerts live in Aether |
 
-## 24. Future product directions
+## 24. Live VyOS validation and implementation notes
+
+The source design was validated read-only on the Aether router running VyOS `2025.08.02-0020-rolling` on x86_64. This is evidence for the first compatibility fixture set, not a promise that every VyOS release has the same schema.
+
+### 24.1 Proven structured sources
+
+| Domain | Validated source | Result and implementation consequence |
+|---|---|---|
+| Interfaces, addresses, routes, neighbors | `ip -j` and `ip -s -j` | Structured link, address, route, neighbor, packet, error, and drop data works unprivileged. Neighbor rows without `lladdr` must not become identity observations. |
+| DHCP leases | `/usr/libexec/vyos/op_mode/dhcp.py show_server_leases --family inet --raw` | JSON includes IP, MAC, hostname, pool, state, start, expiry, remaining time, and origin. |
+| DHCP pool statistics | `/usr/libexec/vyos/op_mode/dhcp.py show_server_pool_statistics --family inet --raw` | JSON includes pool size, active leases, available addresses, and utilization. |
+| DHCP static mappings | `/usr/libexec/vyos/op_mode/dhcp.py show_server_static_mappings --family inet --raw` | Structured empty/non-empty mapping list. |
+| Kea protocol health | Fixed `statistic-get-all` request on `/run/kea/dhcp4-ctrl-socket` | Provides packet types, parse/drop failures, allocation failures, declines, reclaims, lease reuse, and reservation conflicts. Socket authority must be narrowed by an adapter. |
+| Firewall | `/usr/sbin/nft --json list table ip vyos_filter` | JSON contains counters, actions, stable VyOS comments, ruleset/default-action identity, and chain topology sufficient for rule metrics and a zone matrix; requires privileged netlink access. |
+| NAT | `/usr/libexec/vyos/op_mode/nat.py show_statistics --direction source --family inet --raw` | JSON exposes rule comments, matches, packet/byte counters, and masquerade action; currently requires privileged nftables access. |
+| Conntrack | procfs count/limit plus `/usr/libexec/vyos/op_mode/conntrack.py show_statistics --raw` | Exposes capacity and per-CPU found, invalid, insert-failed, drop, early-drop, error, search-restart, clash, and chain-length counters. Aggregate CPUs and alert on increases, not lifetime totals. |
+| Services | `systemctl show` fixed properties | Unprivileged structured properties include load, active/sub-state, restart count, and monotonic activation time. Expectations must follow configured features. |
+| PPPoE/WAN | `ip -d -s -j link`, route netlink, and `ppp@<interface>` systemd properties | Supplies session/interface state, address, counters, default route, and a session-uptime anchor without parsing interactive CLI output. |
+| Suricata | `suricatasc -c dump-counters /run/suricata/suricata.socket` plus `iface-stat` and `ruleset-stats` | Exposes capture loss, decoder validity, alert queues, suppression, rule health, flow/memcap state, engine uptime, and interface counters. Socket access requires a narrow adapter or deliberately scoped permission. |
+| NTP | `/usr/libexec/vyos/op_mode/ntp.py show_tracking --raw` and `show_sources --raw` | Structured synchronization, stratum, offsets, dispersion, source selection, reachability, and last-receive data. |
+| Routes | `/usr/libexec/vyos/op_mode/route.py show_summary --family inet|inet6 --raw` | Structured route counts by origin plus RIB, FIB, offload, and trap state. |
+| Memory and filesystems | procfs, `statvfs`, and VyOS memory raw operation | Low-cost resource gauges; intentionally full squashfs mounts must be filtered. |
+| DNS forwarding | VyOS forwarding statistics operation/table | Cache entries, configured maximum, and cache bytes are available; richer backend counters are optional and must not require fragile parsing. |
+
+### 24.2 Router-specific signals that justified requirements
+
+The live probe found examples that ordinary up/down monitoring would miss:
+
+- Suricata had substantial cumulative kernel capture drops, non-zero rule failures, alert-queue overflow, and suppressed alerts while the service remained running. Recent counter rates and a sustained drop ratio therefore matter more than service state or lifetime ratios alone.
+- Conntrack utilization was low while historical insert failures and drops were non-zero. Capacity and error-rate alerts answer different questions and both are required.
+- Several neighbor entries were `FAILED` and lacked a MAC address. Counting them is operationally useful, but treating them as devices would corrupt identity history.
+- Multiple installed systemd units were failed while their corresponding feature was unused or optional. Paging must be based on expected/configured services, not `systemctl --failed` globally.
+- Interface and kernel counters exposed VLAN transmit drops, physical receive drops, fragmentation failures, TCP timeouts, and large softnet time-squeeze counts despite healthy basic reachability. Rate-based dataplane panels can identify where loss occurs.
+- The router was NTP-synchronized with multiple reachable sources and small offset. Preserving that evidence matters because incorrect router time would weaken every observation timestamp and Argos as-of lookup.
+- Writable persistence had ample capacity while the immutable live-image squashfs correctly reported 100 percent use. Filesystem alert filtering is mandatory.
+- Kea's Unix socket was broadly accessible and advertised mutation commands alongside reads. The product must reduce authority rather than treating a local socket as inherently safe.
+
+All cumulative source counters shall be exported as monotonic counters with boot/source reset context. Alerts shall use recent `rate` or `increase`, minimum traffic/sample gates, and sustained windows. Gauges such as current utilization, synchronization, freshness, and available bytes may alert on absolute thresholds.
+
+### 24.3 Initial delivery tiers
+
+| Tier | Collectors | Reason |
+|---|---|---|
+| Core | Exporter self-health, interfaces/WAN/PPPoE, routes, services, DHCP leases/pools, neighbors, conntrack, writable storage, memory, NTP | Highest operational and Argos identity value with mostly unprivileged structured sources. |
+| Security visibility | Firewall/NAT, Suricata, Kea protocol health, kernel dataplane health | Detects policy activity and silent telemetry loss; requires carefully bounded privileged adapters. |
+| Context | DNS cache, configuration revision, LLDP, detailed topology | Useful correlation and inventory context; can ship after the core observation contract is proven. |
+
+## 25. Future product directions
 
 - A unified device registry that assigns durable asset identities across changing MAC, IP, hostname, and network evidence.
 - Switch forwarding-database observations to locate devices by physical port.
@@ -1077,6 +1247,6 @@ The following decisions define the initial project:
 - Change-event integrations that correlate router configuration revisions with incidents.
 - A stable observation ingestion API usable by other small infrastructure exporters.
 
-## 25. Definition of done
+## 26. Definition of done
 
 The project is done for its first stable release when it operates as an ordinary, trusted part of Aether: it is reproducibly deployed, quiet when healthy, loud when stale or failing, accurately represents VyOS operational state, retains dynamic device history, and lets an Argos user answer who owned an address at the exact time a finding occurred.
