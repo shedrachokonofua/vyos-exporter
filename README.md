@@ -1,83 +1,95 @@
 # vyos-exporter
 
-Prometheus exporter and NDJSON observation pipeline for VyOS routers.
+A Prometheus exporter and sealed-NDJSON observation pipeline for VyOS routers.
 
-This service continuously collects metrics from VyOS router sources (DHCP, firewall, NAT, conntrack, connectivity, services, Suricata, DNS, NTP, system, LLDP) and exposes them via a `/metrics` HTTP endpoint for Prometheus scraping. Simultaneously, it writes structured NDJSON observation records to disk for delivery via OTel Collector to ClickHouse.
+Runs inside the router's dataplane environment (≤128 MiB RSS), scraping local
+sources (commands, procfs, Unix sockets) every 15–60 seconds. Metrics are
+served via HTTP (`/metrics`); observations are written as sealed NDJSON files
+consumed by an OTel filelog receiver.
 
-## Features
-
-- **Prometheus metrics**: Real-time metrics from 14 collectors with bounded label cardinality
-- **NDJSON observations**: Sealed, immutable observation files with deterministic IDs for replay-safe delivery
-- **Resource frugal**: ≤30 MiB RSS, ≤15 MiB stripped binary, <10 ms scrape latency
-- **Collector isolation**: One failing collector never affects others
-- **Transition events**: Detect lease appearances/disappearances, neighbor changes, firewall revisions, etc.
-- **Emergency bounds**: Automatic oldest-file deletion when observation directory exceeds size/age limits
-
-## Building
+## Build
 
 ```bash
-# With Nix (recommended)
+# From source (Nix shell provides rustc, cargo, clippy, rustfmt)
 nix develop
 cargo build --release
 
-# Or with system Rust
-cargo build --release
+# Or via Nix
+nix build .#packages.x86_64-linux.default
 ```
 
-## Running
+## Run
 
 ```bash
-# Default config path
-vyos-exporter
-
-# Custom config
-vyos-exporter --config /path/to/config.toml
-
-# Preflight check (no mutations)
-vyos-exporter check --config /path/to/config.toml
-
-# Version info
-vyos-exporter --version
+vyos-exporter --config /etc/vyos-exporter/config.toml
 ```
+
+The exporter binds the configured HTTP listener, acquires a process lock on
+`state_directory/lock`, probes one source op, then spawns all enabled
+collectors. `/readyz` flips to 200 after the probe; `/healthz` is always 200.
+
+## Check (preflight)
+
+```bash
+vyos-exporter check --config /etc/vyos-exporter/config.toml
+```
+
+Runs 7 read-only checks (config, state-directory, sources, observation-
+directory, record-encoding, rotation-config, listener-config). Does NOT start
+collectors, write observations, acquire the lock, or contact anything remote.
+Exit 0 iff no FAIL.
+
+## Endpoints
+
+| Path | Description |
+|------|-------------|
+| `/metrics` | OpenMetrics text (all `vyos_*` families) |
+| `/healthz` | Liveness (always 200) |
+| `/readyz` | Readiness (200 after startup probe, 503 during shutdown) |
+| `/` | Version + build info |
 
 ## Configuration
 
-See [`examples/vyos-exporter.toml`](examples/vyos-exporter.toml) for a complete configuration example.
-
-Key sections:
-- `[server]`: HTTP listener address and shutdown timeout
-- `[router]`: Instance name, command timeout, state directory
-- `[sources]`: Sudo path for privileged operations
-- `[observations]`: Directory, rotation policy, emergency bounds
-- `[collectors.*]`: Per-collector enable/interval/timeout settings
+See [`examples/vyos-exporter.toml`](examples/vyos-exporter.toml) for a complete
+annotated config.
 
 ## Documentation
 
-- [`docs/metrics.md`](docs/metrics.md): Complete metric contract (names, labels, absence semantics)
-- [`docs/observations.md`](docs/observations.md): NDJSON schema, ID derivation, snapshot semantics
-- [`docs/otel-contract.md`](docs/otel-contract.md): Reference OTel Collector configuration
-- [`docs/clickhouse.md`](docs/clickhouse.md): Reference logical model and DDL
+- [Metric contract](docs/metrics.md) — every `vyos_*` name, type, labels, source op
+- [Observation schema](docs/observations.md) — NDJSON v1, record types, event vocabulary
+- [OTel filelog reference](docs/otel-contract.md) — receiver config, pipeline, routing
+- [ClickHouse reference](docs/clickhouse.md) — DDL, ingest, replay idempotency, as-of query
 
-## Requirements
+## Collectors
 
-See [`REQUIREMENTS.md`](REQUIREMENTS.md) for the full specification.
+| Collector | Source type | Metrics | Observations |
+|-----------|-------------|---------|--------------|
+| DHCP | vyos_dhcp | pools, leases, Kea packets | lease, lease events |
+| Neighbors | vyos_neighbor | entries | neighbor, neighbor events |
+| Firewall | vyos_firewall | rule packets/bytes, drops | revision event |
+| NAT | — | rule packets/bytes | — |
+| Conntrack | — | entries, limit, drops, errors | — |
+| Connectivity | vyos_connectivity | interfaces, routes, kernel events | address_change, wan events |
+| Services | vyos_service | up/failed/restarts/expected | state-changed event |
+| Suricata | vyos_suricata | capture, decoder, alerts, flow | ruleset-reloaded event |
+| Router Info | vyos_router | version, boot time, config revision | revision event |
+| DNS | — | cache, queries | — |
+| NTP (name `time`) | vyos_ntp | sync, stratum, sources | sync-changed event |
+| System | — | memory, load, uptime, filesystem | — |
+| LLDP | vyos_lldp | neighbor count | topology, neighbor events |
 
-## Testing
+## Fixtures
 
-All fixtures under `tests/fixtures/` are hand-authored to documented shapes. Replace with sanitized captures from VyOS 2025.08.02-rolling before M5.
+All source parsing is developed against hand-authored fixtures under
+`tests/fixtures/`. These match documented VyOS 2025.08 source shapes. Replace
+with sanitized captures from a real router before production deployment.
 
-```bash
-cargo test --all-features
-```
+## On-router validation
+
+The exporter is developed without a VyOS router. On-router validation
+(privileged op sudoers rules, systemd unit installation, OTel Collector
+deployment, ClickHouse DDL execution) is an Aether-side deployment task.
 
 ## License
 
-Licensed under either of:
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or http://www.apache.org/licenses/LICENSE-2.0)
-- MIT license ([LICENSE-MIT](LICENSE-MIT) or http://opensource.org/licenses/MIT)
-
-at your option.
-
-## On-Router Validation
-
-Soak testing, scrape-vs-CLI comparison, systemd hardening, and central OTel Collector chain validation are deliberately deferred to deployment time in the Aether environment. See README for details.
+MIT OR Apache-2.0

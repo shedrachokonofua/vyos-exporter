@@ -1,0 +1,139 @@
+# vyos-exporter example configuration
+#
+# Copy to /etc/vyos-exporter/config.toml and edit for your router.
+# Example values (not necessarily defaults — see src/config.rs for defaults).
+
+[router]
+# Unique router identity — ASCII alphanumeric, underscore, hyphen, dot.
+instance = "gateway-1"
+
+# State directory for process lock, per-collector transition state, and quarantine.
+# Must be writable by the exporter account (0700 recommended).
+state_directory = "/var/lib/vyos-exporter"
+
+# Maximum concurrent source operations (1..=8). Each op runs in its own task;
+# 2 is the tuned default for a 2-core dataplane environment.
+max_concurrent_operations = 2
+
+[server]
+# HTTP listen address. Use 127.0.0.1 for localhost-only, or a management
+# interface address. Port 9612 matches the Prometheus `vyos` job convention.
+listen = "127.0.0.1:9612"
+
+# Graceful shutdown timeout. In-flight collector cycles are interrupted at
+# their own timeout; the runtime exits by this deadline.
+shutdown_timeout = "10s"
+
+[sources]
+# Path to sudo. Used ONLY for ops flagged privileged in the operations table
+# (e.g. nft list ruleset, kea-helper). The exporter account must have a
+# sudoers NOPASSWD rule for each privileged op.
+sudo_path = "/usr/bin/sudo"
+
+[observations]
+# When true, sealed NDJSON observation files are written to `directory`.
+# Set to false to run as a metrics-only exporter (no observations pipeline).
+enabled = true
+
+# Directory for sealed observation files. Must exist and be writable.
+# The OTel filelog receiver watches this directory.
+directory = "/var/lib/vyos-exporter/observations"
+
+# File suffixes. Must not be suffixes of one another (validated at startup).
+staging_suffix = ".tmp"
+sealed_suffix = ".ndjson"
+
+# Maximum records per sealed file. Larger values = fewer files but more
+# memory per snapshot seal.
+max_records_per_file = 5000
+
+# Maximum time to wait for a delivery write to complete before timing out.
+max_open_duration = "30s"
+
+# Emergency bounds: when the total size of sealed files exceeds this or the
+# oldest file is older than this, the oldest file is deleted and a gap event
+# is recorded in the next sealed file. Must be >= 1 MiB (validated at startup).
+emergency_max_bytes = 1073741824  # 1 GiB
+emergency_max_age = "30d"
+
+# ──────────────────────────────────────────────────────────────────────────
+# Collectors. Each has an `enabled` flag (default true except LLDP).
+# Intervals and timeouts are humantime durations. Timeout defaults to the
+# collector's interval (capped at 30s) if left at 0.
+# ──────────────────────────────────────────────────────────────────────────
+
+[collectors.dhcp]
+enabled = true
+interval = "30s"
+# timeout defaults to interval
+
+[collectors.neighbors]
+enabled = true
+interval = "30s"
+
+[collectors.firewall]
+enabled = true
+interval = "30s"
+# zone_matrix is accepted but not yet implemented; leave false.
+
+[collectors.nat]
+enabled = true
+interval = "15s"
+
+[collectors.conntrack]
+enabled = true
+interval = "15s"
+
+[collectors.connectivity]
+enabled = true
+interval = "15s"
+# WAN interfaces — used for role=wan labeling and WAN address observations.
+# List the interfaces that face upstream (ISP/peering).
+wan_interfaces = ["eth0"]
+
+[collectors.services]
+enabled = true
+interval = "30s"
+# Expected services: the operator lists a unit only when the corresponding
+# VyOS feature is configured. An expected unit in failed state pages.
+services = [
+    "vyos-firewall.service",
+    "vyos-pppoe-server.service",
+]
+# Optional services: installed but not necessarily configured. Measured but
+# never pages (expected=0).
+optional_services = [
+    "vyos-suricata.service",
+    "vyos-ddclient.service",
+]
+
+[collectors.suricata]
+enabled = true
+interval = "30s"
+# The interface Suricata inspects (e.g. your WAN interface).
+interface = "eth0"
+
+[collectors.router_info]
+enabled = true
+interval = "60s"
+
+[collectors.dns]
+enabled = true
+interval = "30s"
+
+[collectors.time]
+enabled = true
+interval = "30s"
+
+[collectors.system]
+enabled = true
+interval = "30s"
+# Persistent filesystems to monitor. Only listed mounts are queried via
+# statvfs; no auto-detection. Exclude squashfs/overlay (read-only root) unless
+# you specifically want to track their capacity.
+persistent_filesystems = ["/config", "/var/log"]
+
+[collectors.lldp]
+# Disabled by default — enable only when LLDP is configured on the router.
+enabled = false
+interval = "60s"
