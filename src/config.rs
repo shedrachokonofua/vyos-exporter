@@ -628,6 +628,34 @@ pub fn load_config(path: &std::path::Path) -> Result<Config, ConfigError> {
     Ok(config)
 }
 
+/// Returns true if `ip` is a globally-routable (public) unicast address, i.e.
+/// NOT loopback, private, link-local, or unique-local. Used to keep the metrics
+/// listener off the WAN. Uses only stable std APIs.
+fn is_global_unicast(ip: &std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            !(v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                // Carrier-grade NAT 100.64.0.0/10 (RFC 6598) — treat as internal.
+                || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xc0) == 64))
+        }
+        std::net::IpAddr::V6(v6) => {
+            // Unique-local fc00::/7 and link-local fe80::/10 are internal;
+            // is_unique_local()/is_unicast_link_local() are unstable, so match
+            // the prefixes directly.
+            let seg0 = v6.segments()[0];
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || (seg0 & 0xfe00) == 0xfc00
+                || (seg0 & 0xffc0) == 0xfe80)
+        }
+    }
+}
+
 pub fn validate_config(config: &Config) -> Result<(), ConfigError> {
     let mut errors = Vec::new();
 
@@ -651,13 +679,20 @@ pub fn validate_config(config: &Config) -> Result<(), ConfigError> {
         ));
     }
 
-    // Validate server.listen
+    // Validate server.listen — the exporter must never be reachable from the
+    // WAN. Reject the unspecified address (0.0.0.0/::) and any globally-routable
+    // (public) address; only loopback or private/internal ranges are allowed.
     let listen_ip = config.server.listen.ip();
     if listen_ip.is_unspecified() {
         errors.push(
             "server.listen must be loopback or a specific internal address, not 0.0.0.0 or ::"
                 .to_string(),
         );
+    } else if is_global_unicast(&listen_ip) {
+        errors.push(format!(
+            "server.listen must be a loopback or private/internal address, not the \
+             globally-routable {listen_ip} (the exporter must not be exposed on the WAN)"
+        ));
     }
 
     // Validate observations - directory required when enabled
@@ -913,6 +948,26 @@ interface = "eth0"
                 .to_string()
                 .contains("loopback or a specific")
         );
+    }
+
+    #[test]
+    fn test_invalid_listen_public_ip() {
+        // A globally-routable address must be rejected: the exporter must not be
+        // exposed on the WAN.
+        let config_str = format!("[server]\nlisten = \"8.8.8.8:9342\"\n{VALID_CONFIG}");
+        let mut config: Config = toml::from_str(&config_str).unwrap();
+        config.post_process();
+        let err = validate_config(&config).unwrap_err().to_string();
+        assert!(err.contains("globally-routable"), "got: {err}");
+    }
+
+    #[test]
+    fn test_valid_listen_private_ip() {
+        // A private/internal address is allowed.
+        let config_str = format!("[server]\nlisten = \"10.0.0.5:9342\"\n{VALID_CONFIG}");
+        let mut config: Config = toml::from_str(&config_str).unwrap();
+        config.post_process();
+        validate_config(&config).unwrap();
     }
 
     #[test]
