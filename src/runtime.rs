@@ -22,6 +22,21 @@ use crate::outputs::prometheus::SelfMetrics;
 use crate::outputs::state_store::StateStore;
 use crate::sources::SourceRunner;
 
+/// Restricts a directory to owner-only access (mode 0700) on Unix, so sealed
+/// observation files (which may contain lease/topology data) are never
+/// world-readable regardless of the process umask. No-op on non-Unix.
+fn set_dir_private(dir: &std::path::Path) -> Result<(), RuntimeError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| RuntimeError::Io(format!("set {} mode 0700: {e}", dir.display())))?;
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
 /// Errors that can occur during runtime startup or execution.
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeError {
@@ -150,6 +165,7 @@ impl Runtime {
         let delivery_actor_handle = if config.observations.enabled {
             let dir = &config.observations.directory;
             fs::create_dir_all(dir).map_err(|e| RuntimeError::Io(e.to_string()))?;
+            set_dir_private(dir)?;
 
             // Directory writability validation probe
             let probe_name = format!("write-probe{}", config.observations.staging_suffix);
@@ -171,6 +187,7 @@ impl Runtime {
             // Create quarantine folder
             let quarantine_dir = dir.join("quarantine");
             fs::create_dir_all(&quarantine_dir).map_err(|e| RuntimeError::Io(e.to_string()))?;
+            set_dir_private(&quarantine_dir)?;
 
             // Staging recovery: Move existing *.tmp files to quarantine/
             if let Ok(mut entries) = tokio::fs::read_dir(dir).await {
@@ -323,12 +340,15 @@ impl Runtime {
                 tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok();
 
             loop {
-                // Include delivery actor liveness in watchdog verification
+                // Include HTTP server + delivery actor liveness in watchdog
+                // verification: if the metrics endpoint dies the exporter is
+                // useless, so we must stop heartbeating and let systemd restart us.
                 let actor_alive = delivery_actor_handle
                     .as_ref()
                     .map(|h| !h.is_finished())
                     .unwrap_or(true);
-                let liveness = !collector_set.is_empty() && actor_alive;
+                let http_alive = !http_handle.is_finished();
+                let liveness = !collector_set.is_empty() && actor_alive && http_alive;
 
                 tokio::select! {
                     Some(res) = collector_set.join_next() => {
@@ -336,6 +356,20 @@ impl Runtime {
                             Ok(name) => warn!("Collector task {name} exited unexpectedly"),
                             Err(e) => error!("Collector task panicked: {e}"),
                         }
+                    }
+                    http_res = &mut http_handle, if http_alive => {
+                        // The HTTP server task ended before shutdown was requested:
+                        // the metrics endpoint is gone. Drop readiness and stop
+                        // heartbeating so systemd restarts the unit. (The task logs
+                        // its own bind/serve error before returning.)
+                        match http_res {
+                            Ok(()) => error!("HTTP server task exited unexpectedly before shutdown"),
+                            Err(e) => error!("HTTP server task panicked: {e}"),
+                        }
+                        ready.store(false, Ordering::Relaxed);
+                        // Tear the runtime down so the process exits and systemd
+                        // restarts it; also avoids re-polling a finished handle.
+                        let _ = supervisor_shutdown_tx.send(true);
                     }
                     _ = shutdown_watch.changed() => {
                         break;

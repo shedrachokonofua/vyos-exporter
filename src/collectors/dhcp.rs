@@ -865,7 +865,14 @@ impl Collector for DhcpCollector {
         let mut records_emitted = 0;
         if let (false, Some(obs)) = (records.is_empty(), &ctx.observations) {
             records_emitted = records.len();
-            obs.write_snapshot(meta.clone(), records, now).await?;
+            // When Kea stats degraded unexpectedly the snapshot is Partial, so the
+            // sealed control record reflects that instead of claiming Complete.
+            let emit_meta = if partial {
+                meta.partial()
+            } else {
+                meta.clone()
+            };
+            obs.write_snapshot(emit_meta, records, now).await?;
         }
 
         // Persist state only after a successful complete (non-partial) cycle.
@@ -1155,5 +1162,38 @@ mod tests {
         // Pool metrics present, Kea protocol metrics absent.
         assert!(out.contains("vyos_dhcp_pool_addresses"));
         assert!(!out.contains("vyos_dhcp_packets_total"));
+    }
+
+    #[tokio::test]
+    async fn test_dhcp_kea_unexpected_error_emits_partial() {
+        let tmp = tempfile::tempdir().unwrap();
+        let runner = Arc::new(FixtureRunner::new(fixtures_dir()));
+        // A non-permission, non-notfound Kea failure degrades to a Partial snapshot.
+        runner.with_error("kea_stats_v4", SourceError::Timeout(Duration::from_secs(5)));
+        let (tx, mut rx) =
+            tokio::sync::mpsc::channel::<crate::outputs::delivery_files::WriteRequest>(4);
+        let statuses = Arc::new(std::sync::Mutex::new(Vec::<SnapshotStatus>::new()));
+        let s2 = statuses.clone();
+        let drainer = tokio::spawn(async move {
+            while let Some(req) = rx.recv().await {
+                s2.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(req.meta.status);
+                let _ = req.reply.send(Ok(()));
+            }
+        });
+        let (ctx, _registry) = ctx_with(
+            runner,
+            tmp.path().to_path_buf(),
+            Some(DeliveryHandle::new(tx, Duration::from_secs(5))),
+        );
+        let (collector, _render) =
+            DhcpCollector::new(Duration::from_secs(30), Duration::from_secs(5));
+        collector.run_cycle(&ctx, &meta()).await.unwrap();
+        drop(ctx);
+        let _ = drainer.await;
+
+        let seen = statuses.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(seen.as_slice(), &[SnapshotStatus::Partial]);
     }
 }

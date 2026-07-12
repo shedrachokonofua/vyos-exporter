@@ -284,12 +284,15 @@ async fn write_files(
         let tmp_path = dir.join(&tmp_name);
         let sealed_path = dir.join(&sealed_name);
 
-        let mut file = match tokio::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp_path)
-            .await
+        let mut opts = tokio::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
         {
+            // Owner-only (0600): sealed files may hold lease/topology data.
+            // tokio's OpenOptions::mode is an inherent method on Unix.
+            opts.mode(0o600);
+        }
+        let mut file = match opts.open(&tmp_path).await {
             Ok(f) => f,
             Err(e) => {
                 cleanup_tmps(&tmp_paths).await;
@@ -730,6 +733,39 @@ mod tests {
         assert_eq!(control["kind"], "snapshot_complete");
         assert_eq!(control["status"], "complete");
         assert_eq!(control["record_count"], 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_sealed_file_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        let mut reg = Registry::default();
+        let metrics = SelfMetrics::new(&mut reg);
+        let meta = test_meta();
+        let records = vec![empty_record(&meta)];
+
+        handle_write(
+            &meta,
+            meta.started_at,
+            records,
+            &dir,
+            ".tmp",
+            ".ndjson",
+            &metrics,
+            5000,
+        )
+        .await
+        .unwrap();
+
+        let sealed = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .find(|e| e.path().to_string_lossy().ends_with(".ndjson"))
+            .expect("sealed file");
+        let mode = sealed.metadata().unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "sealed file must be owner-only, got {mode:o}");
     }
 
     #[tokio::test]

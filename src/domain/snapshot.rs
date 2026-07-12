@@ -33,6 +33,16 @@ impl SnapshotMeta {
             error_class: Some(error_class),
         }
     }
+
+    /// Returns a copy of this `SnapshotMeta` marked `Partial` — some optional
+    /// data was missing but the core snapshot is still usable. The control
+    /// record and any consumer sees `status = partial`.
+    pub fn partial(&self) -> Self {
+        Self {
+            status: SnapshotStatus::Partial,
+            ..self.clone()
+        }
+    }
 }
 
 /// The completion status of a snapshot run.
