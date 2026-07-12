@@ -21,8 +21,6 @@ use crate::outputs::prometheus::CachedSnapshot;
 use crate::outputs::state_store::PrevState;
 use crate::sources::operations;
 
-const INTERVAL: Duration = Duration::from_secs(30);
-const TIMEOUT: Duration = Duration::from_secs(5);
 const SOURCE_TYPE: &str = "vyos_ntp";
 
 type F64Gauge = Gauge<f64, std::sync::atomic::AtomicU64>;
@@ -67,17 +65,24 @@ struct NtpData {
 /// NTP collector with a lock-free cached snapshot.
 pub struct NtpCollector {
     cache: Arc<CachedSnapshot<NtpData>>,
+    interval: Duration,
+    timeout: Duration,
 }
 
 impl NtpCollector {
     /// Creates a new collector and its scrape-time renderer.
-    pub fn new() -> (Self, NtpRender) {
+    pub fn new(interval: Duration, timeout: Duration) -> (Self, NtpRender) {
         let cache = Arc::new(CachedSnapshot::new());
         (
             Self {
                 cache: cache.clone(),
+                interval,
+                timeout,
             },
-            NtpRender { cache },
+            NtpRender {
+                cache,
+                max_age: interval * 3,
+            },
         )
     }
 }
@@ -86,6 +91,7 @@ impl NtpCollector {
 #[derive(Debug)]
 pub struct NtpRender {
     cache: Arc<CachedSnapshot<NtpData>>,
+    max_age: Duration,
 }
 
 fn encode_f64(
@@ -103,7 +109,7 @@ fn encode_f64(
 
 impl PromCollector for NtpRender {
     fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), std::fmt::Error> {
-        let Some(snap) = self.cache.load() else {
+        let Some(snap) = self.cache.load_fresh(self.max_age) else {
             return Ok(());
         };
         let d = &snap.1;
@@ -317,11 +323,11 @@ impl Collector for NtpCollector {
     }
 
     fn interval(&self) -> Duration {
-        INTERVAL
+        self.interval
     }
 
     fn timeout(&self) -> Duration {
-        TIMEOUT
+        self.timeout
     }
 
     fn source_type(&self) -> Option<&'static str> {
@@ -339,10 +345,16 @@ impl Collector for NtpCollector {
     ) -> Result<CycleReport, CollectorError> {
         let mut data = NtpData::default();
 
-        let tracking = ctx.runner.run(&operations::NTP_TRACKING, TIMEOUT).await?;
+        let tracking = ctx
+            .runner
+            .run(&operations::NTP_TRACKING, self.timeout())
+            .await?;
         parse_tracking(&tracking.bytes, &mut data)?;
 
-        let sources = ctx.runner.run(&operations::NTP_SOURCES, TIMEOUT).await?;
+        let sources = ctx
+            .runner
+            .run(&operations::NTP_SOURCES, self.timeout())
+            .await?;
         parse_sources(&sources.bytes, &mut data)?;
 
         let now = ctx.clock.now();
@@ -441,7 +453,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_ntp_name_is_time() {
-        let (collector, _r) = NtpCollector::new();
+        let (collector, _r) = NtpCollector::new(Duration::from_secs(30), Duration::from_secs(5));
         assert_eq!(collector.name(), "time");
     }
 
@@ -450,7 +462,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let runner = Arc::new(FixtureRunner::new(fixtures_dir()));
         let (ctx, mut registry) = ctx_with(runner, tmp.path().to_path_buf(), None);
-        let (collector, render_col) = NtpCollector::new();
+        let (collector, render_col) =
+            NtpCollector::new(Duration::from_secs(30), Duration::from_secs(5));
         registry.register_collector(Box::new(render_col));
 
         let hint = AtomicUsize::new(0);
@@ -484,7 +497,8 @@ mod tests {
             tmp.path().to_path_buf(),
             Some(DeliveryHandle::new(tx, Duration::from_secs(5))),
         );
-        let (collector, _render) = NtpCollector::new();
+        let (collector, _render) =
+            NtpCollector::new(Duration::from_secs(30), Duration::from_secs(5));
 
         // Cycle 1: synchronized (Normal leap), no prior -> no event.
         collector.run_cycle(&ctx, &meta()).await.unwrap();
@@ -509,7 +523,8 @@ mod tests {
         let runner = Arc::new(FixtureRunner::new(fixtures_dir()));
         runner.with_payload("ntp_tracking", b"not json".to_vec());
         let (ctx, _registry) = ctx_with(runner, tmp.path().to_path_buf(), None);
-        let (collector, _render) = NtpCollector::new();
+        let (collector, _render) =
+            NtpCollector::new(Duration::from_secs(30), Duration::from_secs(5));
 
         let err = collector.run_cycle(&ctx, &meta()).await.unwrap_err();
         assert!(matches!(err, CollectorError::Parse(_)));

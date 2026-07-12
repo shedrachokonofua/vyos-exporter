@@ -23,8 +23,6 @@ use crate::outputs::prometheus::CachedSnapshot;
 use crate::outputs::state_store::PrevState;
 use crate::sources::operations;
 
-const INTERVAL: Duration = Duration::from_secs(60);
-const TIMEOUT: Duration = Duration::from_secs(5);
 const SOURCE_TYPE: &str = "vyos_lldp";
 
 /// Label carrying the local interface.
@@ -66,17 +64,24 @@ struct LldpData {
 /// LLDP collector with a lock-free cached snapshot.
 pub struct LldpCollector {
     cache: Arc<CachedSnapshot<LldpData>>,
+    interval: Duration,
+    timeout: Duration,
 }
 
 impl LldpCollector {
     /// Creates a new collector and its scrape-time renderer.
-    pub fn new() -> (Self, LldpRender) {
+    pub fn new(interval: Duration, timeout: Duration) -> (Self, LldpRender) {
         let cache = Arc::new(CachedSnapshot::new());
         (
             Self {
                 cache: cache.clone(),
+                interval,
+                timeout,
             },
-            LldpRender { cache },
+            LldpRender {
+                cache,
+                max_age: interval * 3,
+            },
         )
     }
 }
@@ -85,11 +90,12 @@ impl LldpCollector {
 #[derive(Debug)]
 pub struct LldpRender {
     cache: Arc<CachedSnapshot<LldpData>>,
+    max_age: Duration,
 }
 
 impl PromCollector for LldpRender {
     fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), std::fmt::Error> {
-        let Some(snap) = self.cache.load() else {
+        let Some(snap) = self.cache.load_fresh(self.max_age) else {
             return Ok(());
         };
         let data = &snap.1;
@@ -275,11 +281,11 @@ impl Collector for LldpCollector {
     }
 
     fn interval(&self) -> Duration {
-        INTERVAL
+        self.interval
     }
 
     fn timeout(&self) -> Duration {
-        TIMEOUT
+        self.timeout
     }
 
     fn source_type(&self) -> Option<&'static str> {
@@ -295,7 +301,10 @@ impl Collector for LldpCollector {
         ctx: &CollectorCtx,
         meta: &SnapshotMeta,
     ) -> Result<CycleReport, CollectorError> {
-        let payload = ctx.runner.run(&operations::LLDP_NEIGHBORS, TIMEOUT).await?;
+        let payload = ctx
+            .runner
+            .run(&operations::LLDP_NEIGHBORS, self.timeout())
+            .await?;
         let neighbors = parse_neighbors(&payload.bytes)?;
 
         let mut counts: BTreeMap<String, u64> = BTreeMap::new();
@@ -435,7 +444,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let runner = Arc::new(FixtureRunner::new(fixtures_dir()));
         let (ctx, mut registry) = ctx_with(runner, tmp.path().to_path_buf(), None);
-        let (collector, render_col) = LldpCollector::new();
+        let (collector, render_col) =
+            LldpCollector::new(Duration::from_secs(60), Duration::from_secs(5));
         registry.register_collector(Box::new(render_col));
 
         let hint = AtomicUsize::new(0);
@@ -453,7 +463,8 @@ mod tests {
         let runner = Arc::new(FixtureRunner::new(fixtures_dir()));
         runner.with_payload("lldp_neighbors", b"{\"other\":{}}".to_vec());
         let (ctx, _registry) = ctx_with(runner, tmp.path().to_path_buf(), None);
-        let (collector, _render) = LldpCollector::new();
+        let (collector, _render) =
+            LldpCollector::new(Duration::from_secs(60), Duration::from_secs(5));
 
         let err = collector.run_cycle(&ctx, &meta()).await.unwrap_err();
         assert!(matches!(err, CollectorError::VersionUnsupported(_)));
@@ -479,7 +490,8 @@ mod tests {
             tmp.path().to_path_buf(),
             Some(DeliveryHandle::new(tx, Duration::from_secs(5))),
         );
-        let (collector, _render) = LldpCollector::new();
+        let (collector, _render) =
+            LldpCollector::new(Duration::from_secs(60), Duration::from_secs(5));
 
         let report = collector.run_cycle(&ctx, &meta()).await.unwrap();
         // 2 topology records; no prior state -> no appeared events on first cycle.
@@ -526,7 +538,8 @@ mod tests {
             tmp.path().to_path_buf(),
             Some(DeliveryHandle::new(tx, Duration::from_secs(5))),
         );
-        let (collector, _render) = LldpCollector::new();
+        let (collector, _render) =
+            LldpCollector::new(Duration::from_secs(60), Duration::from_secs(5));
 
         // Cycle 1: baseline (2 neighbors).
         collector.run_cycle(&ctx, &meta()).await.unwrap();

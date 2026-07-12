@@ -24,8 +24,6 @@ use crate::outputs::prometheus::CachedSnapshot;
 use crate::outputs::state_store::PrevState;
 use crate::sources::operations;
 
-const INTERVAL: Duration = Duration::from_secs(30);
-const TIMEOUT: Duration = Duration::from_secs(5);
 const SOURCE_TYPE: &str = "vyos_neighbor";
 
 /// Bounded neighbor states.
@@ -83,17 +81,24 @@ struct NeighborData {
 /// Neighbors collector with a lock-free cached snapshot.
 pub struct NeighborsCollector {
     cache: Arc<CachedSnapshot<NeighborData>>,
+    interval: Duration,
+    timeout: Duration,
 }
 
 impl NeighborsCollector {
     /// Creates a new collector and its scrape-time renderer.
-    pub fn new() -> (Self, NeighborsRender) {
+    pub fn new(interval: Duration, timeout: Duration) -> (Self, NeighborsRender) {
         let cache = Arc::new(CachedSnapshot::new());
         (
             Self {
                 cache: cache.clone(),
+                interval,
+                timeout,
             },
-            NeighborsRender { cache },
+            NeighborsRender {
+                cache,
+                max_age: interval * 3,
+            },
         )
     }
 }
@@ -102,11 +107,12 @@ impl NeighborsCollector {
 #[derive(Debug)]
 pub struct NeighborsRender {
     cache: Arc<CachedSnapshot<NeighborData>>,
+    max_age: Duration,
 }
 
 impl PromCollector for NeighborsRender {
     fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), std::fmt::Error> {
-        let Some(snap) = self.cache.load() else {
+        let Some(snap) = self.cache.load_fresh(self.max_age) else {
             return Ok(());
         };
         let data = &snap.1;
@@ -268,11 +274,11 @@ impl Collector for NeighborsCollector {
     }
 
     fn interval(&self) -> Duration {
-        INTERVAL
+        self.interval
     }
 
     fn timeout(&self) -> Duration {
-        TIMEOUT
+        self.timeout
     }
 
     fn source_type(&self) -> Option<&'static str> {
@@ -288,7 +294,10 @@ impl Collector for NeighborsCollector {
         ctx: &CollectorCtx,
         meta: &SnapshotMeta,
     ) -> Result<CycleReport, CollectorError> {
-        let payload = ctx.runner.run(&operations::IP_NEIGH, TIMEOUT).await?;
+        let payload = ctx
+            .runner
+            .run(&operations::IP_NEIGH, self.timeout())
+            .await?;
         let neighbors = parse_neighbors(&payload.bytes)?;
 
         // Aggregate metric counts over (interface, family, state).
@@ -459,7 +468,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let runner = Arc::new(FixtureRunner::new(fixtures_dir()));
         let (ctx, mut registry) = ctx_with(runner, tmp.path().to_path_buf(), None);
-        let (collector, render_col) = NeighborsCollector::new();
+        let (collector, render_col) =
+            NeighborsCollector::new(Duration::from_secs(30), Duration::from_secs(5));
         registry.register_collector(Box::new(render_col));
 
         let hint = AtomicUsize::new(0);
@@ -505,7 +515,8 @@ mod tests {
             tmp.path().to_path_buf(),
             Some(DeliveryHandle::new(tx, Duration::from_secs(5))),
         );
-        let (collector, _render) = NeighborsCollector::new();
+        let (collector, _render) =
+            NeighborsCollector::new(Duration::from_secs(30), Duration::from_secs(5));
 
         let report = collector.run_cycle(&ctx, &meta()).await.unwrap();
         // 3 trusted entries (reachable, stale, permanent) become neighbor
@@ -530,7 +541,8 @@ mod tests {
         let runner = Arc::new(FixtureRunner::new(fixtures_dir()));
         runner.with_payload("ip_neigh", b"not json".to_vec());
         let (ctx, _registry) = ctx_with(runner, tmp.path().to_path_buf(), None);
-        let (collector, _render) = NeighborsCollector::new();
+        let (collector, _render) =
+            NeighborsCollector::new(Duration::from_secs(30), Duration::from_secs(5));
 
         let err = collector.run_cycle(&ctx, &meta()).await.unwrap_err();
         assert!(matches!(err, CollectorError::Parse(_)));

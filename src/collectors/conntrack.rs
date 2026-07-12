@@ -23,9 +23,6 @@ use crate::domain::snapshot::SnapshotMeta;
 use crate::outputs::prometheus::CachedSnapshot;
 use crate::sources::operations;
 
-const INTERVAL: Duration = Duration::from_secs(15);
-const TIMEOUT: Duration = Duration::from_secs(5);
-
 /// Label for conntrack drop reasons.
 #[derive(Clone, Hash, PartialEq, Eq, EncodeLabelSet, Debug)]
 struct ReasonLabel {
@@ -47,18 +44,26 @@ struct ConntrackData {
 /// Conntrack collector with a lock-free cached snapshot for rendering.
 pub struct ConntrackCollector {
     cache: Arc<CachedSnapshot<ConntrackData>>,
+    interval: Duration,
+    timeout: Duration,
 }
 
 impl ConntrackCollector {
     /// Creates a new collector and returns it alongside the scrape-time
-    /// Prometheus collector to register in the registry.
-    pub fn new() -> (Self, ConntrackRender) {
+    /// Prometheus collector to register in the registry. Metrics render only
+    /// while the last snapshot is younger than `3 * interval` (staleness gate).
+    pub fn new(interval: Duration, timeout: Duration) -> (Self, ConntrackRender) {
         let cache = Arc::new(CachedSnapshot::new());
         (
             Self {
                 cache: cache.clone(),
+                interval,
+                timeout,
             },
-            ConntrackRender { cache },
+            ConntrackRender {
+                cache,
+                max_age: interval * 3,
+            },
         )
     }
 }
@@ -67,11 +72,12 @@ impl ConntrackCollector {
 #[derive(Debug)]
 pub struct ConntrackRender {
     cache: Arc<CachedSnapshot<ConntrackData>>,
+    max_age: Duration,
 }
 
 impl PromCollector for ConntrackRender {
     fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), std::fmt::Error> {
-        let Some(snap) = self.cache.load() else {
+        let Some(snap) = self.cache.load_fresh(self.max_age) else {
             return Ok(());
         };
         let data = &snap.1;
@@ -249,11 +255,11 @@ impl Collector for ConntrackCollector {
     }
 
     fn interval(&self) -> Duration {
-        INTERVAL
+        self.interval
     }
 
     fn timeout(&self) -> Duration {
-        TIMEOUT
+        self.timeout
     }
 
     fn source_type(&self) -> Option<&'static str> {
@@ -343,7 +349,8 @@ mod tests {
     async fn test_conntrack_cycle_and_render() {
         let runner = Arc::new(FixtureRunner::new(fixtures_dir()));
         let (ctx, mut registry) = make_ctx(runner);
-        let (collector, render_col) = ConntrackCollector::new();
+        let (collector, render_col) =
+            ConntrackCollector::new(Duration::from_secs(15), Duration::from_secs(5));
         registry.register_collector(Box::new(render_col));
 
         // Before any cycle: no series rendered.
@@ -374,7 +381,8 @@ mod tests {
         let runner = Arc::new(FixtureRunner::new(fixtures_dir()));
         runner.with_payload("conntrack_count", b"not-a-number".to_vec());
         let (ctx, _registry) = make_ctx(runner);
-        let (collector, _render) = ConntrackCollector::new();
+        let (collector, _render) =
+            ConntrackCollector::new(Duration::from_secs(15), Duration::from_secs(5));
 
         let err = collector.run_cycle(&ctx, &meta()).await.unwrap_err();
         assert!(matches!(err, CollectorError::Parse(_)));

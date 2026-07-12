@@ -25,8 +25,6 @@ use crate::outputs::state_store::PrevState;
 use crate::sources::SourceError;
 use crate::sources::operations;
 
-const INTERVAL: Duration = Duration::from_secs(30);
-const TIMEOUT: Duration = Duration::from_secs(5);
 const SOURCE_TYPE: &str = "vyos_dhcp";
 
 type F64Gauge = Gauge<f64, std::sync::atomic::AtomicU64>;
@@ -172,17 +170,24 @@ struct DhcpData {
 /// DHCP collector with a lock-free cached snapshot.
 pub struct DhcpCollector {
     cache: Arc<CachedSnapshot<DhcpData>>,
+    interval: Duration,
+    timeout: Duration,
 }
 
 impl DhcpCollector {
     /// Creates a new collector and its scrape-time renderer.
-    pub fn new() -> (Self, DhcpRender) {
+    pub fn new(interval: Duration, timeout: Duration) -> (Self, DhcpRender) {
         let cache = Arc::new(CachedSnapshot::new());
         (
             Self {
                 cache: cache.clone(),
+                interval,
+                timeout,
             },
-            DhcpRender { cache },
+            DhcpRender {
+                cache,
+                max_age: interval * 3,
+            },
         )
     }
 }
@@ -191,11 +196,12 @@ impl DhcpCollector {
 #[derive(Debug)]
 pub struct DhcpRender {
     cache: Arc<CachedSnapshot<DhcpData>>,
+    max_age: Duration,
 }
 
 impl PromCollector for DhcpRender {
     fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), std::fmt::Error> {
-        let Some(snap) = self.cache.load() else {
+        let Some(snap) = self.cache.load_fresh(self.max_age) else {
             return Ok(());
         };
         let d = &snap.1;
@@ -674,11 +680,11 @@ impl Collector for DhcpCollector {
     }
 
     fn interval(&self) -> Duration {
-        INTERVAL
+        self.interval
     }
 
     fn timeout(&self) -> Duration {
-        TIMEOUT
+        self.timeout
     }
 
     fn source_type(&self) -> Option<&'static str> {
@@ -695,19 +701,32 @@ impl Collector for DhcpCollector {
         meta: &SnapshotMeta,
     ) -> Result<CycleReport, CollectorError> {
         // Required ops (failure fails the cycle).
-        let pools_payload = ctx.runner.run(&operations::DHCP_POOLS_V4, TIMEOUT).await?;
+        let pools_payload = ctx
+            .runner
+            .run(&operations::DHCP_POOLS_V4, self.timeout())
+            .await?;
         let pools = parse_pools(&pools_payload.bytes)?;
 
-        let leases_payload = ctx.runner.run(&operations::DHCP_LEASES_V4, TIMEOUT).await?;
+        let leases_payload = ctx
+            .runner
+            .run(&operations::DHCP_LEASES_V4, self.timeout())
+            .await?;
         let leases = parse_leases(&leases_payload.bytes)?;
 
-        let statics_payload = ctx.runner.run(&operations::DHCP_STATIC_V4, TIMEOUT).await?;
+        let statics_payload = ctx
+            .runner
+            .run(&operations::DHCP_STATIC_V4, self.timeout())
+            .await?;
         let statics = parse_leases(&statics_payload.bytes)?;
 
         // Kea stats: permission/source_unavailable degrades gracefully (protocol
         // metrics absent, cycle still complete); other Kea errors -> partial.
         let mut partial = false;
-        let kea = match ctx.runner.run(&operations::KEA_STATS_V4, TIMEOUT).await {
+        let kea = match ctx
+            .runner
+            .run(&operations::KEA_STATS_V4, self.timeout())
+            .await
+        {
             Ok(p) => Some(parse_kea(&p.bytes)?),
             Err(SourceError::Permission(_)) | Err(SourceError::NotFound(_)) => None,
             Err(_) => {
@@ -964,7 +983,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let runner = Arc::new(FixtureRunner::new(fixtures_dir()));
         let (ctx, mut registry) = ctx_with(runner, tmp.path().to_path_buf(), None);
-        let (collector, render_col) = DhcpCollector::new();
+        let (collector, render_col) =
+            DhcpCollector::new(Duration::from_secs(30), Duration::from_secs(5));
         registry.register_collector(Box::new(render_col));
 
         let hint = AtomicUsize::new(0);
@@ -1007,7 +1027,8 @@ mod tests {
             tmp.path().to_path_buf(),
             Some(DeliveryHandle::new(tx, Duration::from_secs(5))),
         );
-        let (collector, _render) = DhcpCollector::new();
+        let (collector, _render) =
+            DhcpCollector::new(Duration::from_secs(30), Duration::from_secs(5));
 
         collector.run_cycle(&ctx, &meta()).await.unwrap();
         drop(ctx);
@@ -1056,7 +1077,8 @@ mod tests {
             tmp.path().to_path_buf(),
             Some(DeliveryHandle::new(tx, Duration::from_secs(5))),
         );
-        let (collector, _render) = DhcpCollector::new();
+        let (collector, _render) =
+            DhcpCollector::new(Duration::from_secs(30), Duration::from_secs(5));
 
         // Cycle 1: baseline.
         collector.run_cycle(&ctx, &meta()).await.unwrap();
@@ -1081,7 +1103,8 @@ mod tests {
         runner.with_payload("dhcp_leases_v4", b"[]".to_vec());
         runner.with_payload("dhcp_static_v4", b"[]".to_vec());
         let (ctx, mut registry) = ctx_with(runner, tmp.path().to_path_buf(), None);
-        let (collector, render_col) = DhcpCollector::new();
+        let (collector, render_col) =
+            DhcpCollector::new(Duration::from_secs(30), Duration::from_secs(5));
         registry.register_collector(Box::new(render_col));
 
         collector.run_cycle(&ctx, &meta()).await.unwrap();
@@ -1101,7 +1124,8 @@ mod tests {
             SourceError::Permission("no sudo".to_string()),
         );
         let (ctx, mut registry) = ctx_with(runner, tmp.path().to_path_buf(), None);
-        let (collector, render_col) = DhcpCollector::new();
+        let (collector, render_col) =
+            DhcpCollector::new(Duration::from_secs(30), Duration::from_secs(5));
         registry.register_collector(Box::new(render_col));
 
         collector.run_cycle(&ctx, &meta()).await.unwrap();

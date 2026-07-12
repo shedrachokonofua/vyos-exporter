@@ -20,9 +20,6 @@ use crate::domain::snapshot::SnapshotMeta;
 use crate::outputs::prometheus::CachedSnapshot;
 use crate::sources::operations;
 
-const INTERVAL: Duration = Duration::from_secs(30);
-const TIMEOUT: Duration = Duration::from_secs(5);
-
 /// Label for DNS query outcome.
 #[derive(Clone, Hash, PartialEq, Eq, EncodeLabelSet, Debug)]
 struct OutcomeLabel {
@@ -43,17 +40,24 @@ struct DnsData {
 /// DNS collector with a lock-free cached snapshot.
 pub struct DnsCollector {
     cache: Arc<CachedSnapshot<DnsData>>,
+    interval: Duration,
+    timeout: Duration,
 }
 
 impl DnsCollector {
     /// Creates a new collector and its scrape-time renderer.
-    pub fn new() -> (Self, DnsRender) {
+    pub fn new(interval: Duration, timeout: Duration) -> (Self, DnsRender) {
         let cache = Arc::new(CachedSnapshot::new());
         (
             Self {
                 cache: cache.clone(),
+                interval,
+                timeout,
             },
-            DnsRender { cache },
+            DnsRender {
+                cache,
+                max_age: interval * 3,
+            },
         )
     }
 }
@@ -62,11 +66,12 @@ impl DnsCollector {
 #[derive(Debug)]
 pub struct DnsRender {
     cache: Arc<CachedSnapshot<DnsData>>,
+    max_age: Duration,
 }
 
 impl PromCollector for DnsRender {
     fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), std::fmt::Error> {
-        let Some(snap) = self.cache.load() else {
+        let Some(snap) = self.cache.load_fresh(self.max_age) else {
             return Ok(());
         };
         let data = &snap.1;
@@ -169,11 +174,11 @@ impl Collector for DnsCollector {
     }
 
     fn interval(&self) -> Duration {
-        INTERVAL
+        self.interval
     }
 
     fn timeout(&self) -> Duration {
-        TIMEOUT
+        self.timeout
     }
 
     fn source_type(&self) -> Option<&'static str> {
@@ -194,7 +199,7 @@ impl Collector for DnsCollector {
         // errors auto-convert; the debug log documents the expected steady state.
         let payload = match ctx
             .runner
-            .run(&operations::DNS_FORWARDING_STATS, TIMEOUT)
+            .run(&operations::DNS_FORWARDING_STATS, self.timeout())
             .await
         {
             Ok(p) => p,
@@ -259,7 +264,8 @@ mod tests {
     async fn test_dns_cycle_and_render() {
         let runner = Arc::new(FixtureRunner::new(fixtures_dir()));
         let (ctx, mut registry) = make_ctx(runner);
-        let (collector, render_col) = DnsCollector::new();
+        let (collector, render_col) =
+            DnsCollector::new(Duration::from_secs(30), Duration::from_secs(5));
         registry.register_collector(Box::new(render_col));
 
         let hint = AtomicUsize::new(0);
@@ -283,7 +289,8 @@ mod tests {
             SourceError::NotFound("dns forwarding not configured".to_string()),
         );
         let (ctx, _registry) = make_ctx(runner);
-        let (collector, _render) = DnsCollector::new();
+        let (collector, _render) =
+            DnsCollector::new(Duration::from_secs(30), Duration::from_secs(5));
 
         let err = collector.run_cycle(&ctx, &meta()).await.unwrap_err();
         assert_eq!(err.class(), crate::error::ErrorClass::SourceUnavailable);
@@ -294,7 +301,8 @@ mod tests {
         let runner = Arc::new(FixtureRunner::new(fixtures_dir()));
         runner.with_payload("dns_forwarding_stats", b"not json".to_vec());
         let (ctx, _registry) = make_ctx(runner);
-        let (collector, _render) = DnsCollector::new();
+        let (collector, _render) =
+            DnsCollector::new(Duration::from_secs(30), Duration::from_secs(5));
 
         let err = collector.run_cycle(&ctx, &meta()).await.unwrap_err();
         assert!(matches!(err, CollectorError::Parse(_)));

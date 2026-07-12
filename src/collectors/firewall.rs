@@ -26,8 +26,6 @@ use crate::outputs::state_store::PrevState;
 use crate::sources::operations;
 use crate::sources::{SourceError, SourceRunner};
 
-const INTERVAL: Duration = Duration::from_secs(30);
-const TIMEOUT: Duration = Duration::from_secs(5);
 const SOURCE_TYPE: &str = "vyos_firewall";
 
 /// Labels for per-rule counters.
@@ -67,17 +65,24 @@ struct FirewallData {
 /// Firewall collector with a lock-free cached snapshot.
 pub struct FirewallCollector {
     cache: Arc<CachedSnapshot<FirewallData>>,
+    interval: Duration,
+    timeout: Duration,
 }
 
 impl FirewallCollector {
     /// Creates a new collector and its scrape-time renderer.
-    pub fn new() -> (Self, FirewallRender) {
+    pub fn new(interval: Duration, timeout: Duration) -> (Self, FirewallRender) {
         let cache = Arc::new(CachedSnapshot::new());
         (
             Self {
                 cache: cache.clone(),
+                interval,
+                timeout,
             },
-            FirewallRender { cache },
+            FirewallRender {
+                cache,
+                max_age: interval * 3,
+            },
         )
     }
 }
@@ -86,11 +91,12 @@ impl FirewallCollector {
 #[derive(Debug)]
 pub struct FirewallRender {
     cache: Arc<CachedSnapshot<FirewallData>>,
+    max_age: Duration,
 }
 
 impl PromCollector for FirewallRender {
     fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), std::fmt::Error> {
-        let Some(snap) = self.cache.load() else {
+        let Some(snap) = self.cache.load_fresh(self.max_age) else {
             return Ok(());
         };
         let data = &snap.1;
@@ -296,8 +302,9 @@ async fn collect_family(
     family: &'static str,
     rules: &mut Vec<Rule>,
     identities: &mut Vec<String>,
+    timeout: Duration,
 ) -> Result<bool, CollectorError> {
-    match runner.run(op, TIMEOUT).await {
+    match runner.run(op, timeout).await {
         Ok(payload) => {
             parse_table(&payload.bytes, family, rules, identities)?;
             Ok(true)
@@ -318,11 +325,11 @@ impl Collector for FirewallCollector {
     }
 
     fn interval(&self) -> Duration {
-        INTERVAL
+        self.interval
     }
 
     fn timeout(&self) -> Duration {
-        TIMEOUT
+        self.timeout
     }
 
     fn source_type(&self) -> Option<&'static str> {
@@ -348,6 +355,7 @@ impl Collector for FirewallCollector {
             "ipv4",
             &mut rules,
             &mut ids_v4,
+            self.timeout(),
         )
         .await;
         let v6 = collect_family(
@@ -356,6 +364,7 @@ impl Collector for FirewallCollector {
             "ipv6",
             &mut rules,
             &mut ids_v6,
+            self.timeout(),
         )
         .await;
 
@@ -494,7 +503,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let runner = Arc::new(FixtureRunner::new(fixtures_dir()));
         let (ctx, mut registry) = ctx_with(runner, tmp.path().to_path_buf(), None);
-        let (collector, render_col) = FirewallCollector::new();
+        let (collector, render_col) =
+            FirewallCollector::new(Duration::from_secs(30), Duration::from_secs(5));
         registry.register_collector(Box::new(render_col));
 
         let hint = AtomicUsize::new(0);
@@ -521,7 +531,8 @@ mod tests {
         let runner = Arc::new(FixtureRunner::new(fixtures_dir()));
         runner.with_payload("nft_vyos_filter", b"{\"other\":[]}".to_vec());
         let (ctx, _registry) = ctx_with(runner, tmp.path().to_path_buf(), None);
-        let (collector, _render) = FirewallCollector::new();
+        let (collector, _render) =
+            FirewallCollector::new(Duration::from_secs(30), Duration::from_secs(5));
 
         let err = collector.run_cycle(&ctx, &meta()).await.unwrap_err();
         assert!(matches!(err, CollectorError::VersionUnsupported(_)));
@@ -546,7 +557,8 @@ mod tests {
             tmp.path().to_path_buf(),
             Some(DeliveryHandle::new(tx, Duration::from_secs(5))),
         );
-        let (collector, _render) = FirewallCollector::new();
+        let (collector, _render) =
+            FirewallCollector::new(Duration::from_secs(30), Duration::from_secs(5));
 
         collector.run_cycle(&ctx, &meta()).await.unwrap();
         assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 0);

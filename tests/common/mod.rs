@@ -11,7 +11,6 @@ use std::time::Duration;
 
 use prometheus_client::registry::Registry;
 use vyos_exporter::clock::FakeClock;
-use vyos_exporter::collectors::*;
 use vyos_exporter::config::Config;
 use vyos_exporter::outputs::prometheus::SelfMetrics;
 use vyos_exporter::runtime::{Runtime, RuntimeHandle};
@@ -78,62 +77,9 @@ interface = "eth0"
     let mut registry = Registry::default();
     let self_metrics = SelfMetrics::new(&mut registry);
 
-    let mut collectors: Vec<Arc<dyn vyos_exporter::collectors::Collector>> = Vec::new();
-
-    let (c, r) = ConntrackCollector::new();
-    registry.register_collector(Box::new(r));
-    collectors.push(Arc::new(c));
-
-    let (c, r) = NatCollector::new();
-    registry.register_collector(Box::new(r));
-    collectors.push(Arc::new(c));
-
-    let (c, r) = SystemCollector::new(config.collectors.system.persistent_filesystems.clone());
-    registry.register_collector(Box::new(r));
-    collectors.push(Arc::new(c));
-
-    let (c, r) = DnsCollector::new();
-    registry.register_collector(Box::new(r));
-    collectors.push(Arc::new(c));
-
-    let (c, r) = RouterInfoCollector::new();
-    registry.register_collector(Box::new(r));
-    collectors.push(Arc::new(c));
-
-    let (c, r) = NeighborsCollector::new();
-    registry.register_collector(Box::new(r));
-    collectors.push(Arc::new(c));
-
-    let (c, r) = FirewallCollector::new();
-    registry.register_collector(Box::new(r));
-    collectors.push(Arc::new(c));
-
-    let (c, r) = ServicesCollector::new(
-        config.collectors.services.services.clone(),
-        config.collectors.services.optional_services.clone(),
-    );
-    registry.register_collector(Box::new(r));
-    collectors.push(Arc::new(c));
-
-    let (c, r) = SuricataCollector::new(vec![config.collectors.suricata.interface.clone()]);
-    registry.register_collector(Box::new(r));
-    collectors.push(Arc::new(c));
-
-    let (c, r) = NtpCollector::new();
-    registry.register_collector(Box::new(r));
-    collectors.push(Arc::new(c));
-
-    let (c, r) = LldpCollector::new();
-    registry.register_collector(Box::new(r));
-    collectors.push(Arc::new(c));
-
-    let (c, r) = DhcpCollector::new();
-    registry.register_collector(Box::new(r));
-    collectors.push(Arc::new(c));
-
-    let (c, r) = ConnectivityCollector::new(config.collectors.connectivity.wan_interfaces.clone());
-    registry.register_collector(Box::new(r));
-    collectors.push(Arc::new(c));
+    // Use the SAME config-driven, enabled-gated construction as production
+    // (main.rs) so the harness never masks a wiring bug.
+    let collectors = vyos_exporter::collectors::build_collectors(&config, &mut registry);
 
     let handle = Runtime::start(
         config,

@@ -105,66 +105,11 @@ async fn run_exporter(config_path: std::path::PathBuf) -> ExitCode {
     ));
     let clock = Arc::new(vyos_exporter::clock::SystemClock);
 
-    // 4. Construct all collectors and register their render collectors.
+    // 4. Construct all enabled collectors and register their render collectors.
     let mut registry = prometheus_client::registry::Registry::default();
     let self_metrics = vyos_exporter::outputs::prometheus::SelfMetrics::new(&mut registry);
 
-    use vyos_exporter::collectors::Collector;
-    use vyos_exporter::collectors::{
-        ConnectivityCollector, ConntrackCollector, DhcpCollector, DnsCollector, FirewallCollector,
-        LldpCollector, NatCollector, NeighborsCollector, NtpCollector, RouterInfoCollector,
-        ServicesCollector, SuricataCollector, SystemCollector,
-    };
-
-    let mut collectors: Vec<Arc<dyn Collector>> = Vec::new();
-
-    macro_rules! register {
-        ($enabled:expr, $ctor:expr) => {
-            if $enabled {
-                let (c, r) = $ctor;
-                registry.register_collector(Box::new(r));
-                collectors.push(Arc::new(c));
-            }
-        };
-    }
-
-    register!(
-        config.collectors.conntrack.enabled,
-        ConntrackCollector::new()
-    );
-    register!(config.collectors.nat.enabled, NatCollector::new());
-    register!(
-        config.collectors.system.enabled,
-        SystemCollector::new(config.collectors.system.persistent_filesystems.clone())
-    );
-    register!(config.collectors.dns.enabled, DnsCollector::new());
-    register!(
-        config.collectors.router_info.enabled,
-        RouterInfoCollector::new()
-    );
-    register!(
-        config.collectors.neighbors.enabled,
-        NeighborsCollector::new()
-    );
-    register!(config.collectors.firewall.enabled, FirewallCollector::new());
-    register!(
-        config.collectors.services.enabled,
-        ServicesCollector::new(
-            config.collectors.services.services.clone(),
-            config.collectors.services.optional_services.clone(),
-        )
-    );
-    register!(
-        config.collectors.suricata.enabled,
-        SuricataCollector::new(vec![config.collectors.suricata.interface.clone()])
-    );
-    register!(config.collectors.time.enabled, NtpCollector::new());
-    register!(config.collectors.lldp.enabled, LldpCollector::new());
-    register!(config.collectors.dhcp.enabled, DhcpCollector::new());
-    register!(
-        config.collectors.connectivity.enabled,
-        ConnectivityCollector::new(config.collectors.connectivity.wan_interfaces.clone())
-    );
+    let collectors = vyos_exporter::collectors::build_collectors(&config, &mut registry);
 
     // 5. Start the runtime.
     match vyos_exporter::runtime::Runtime::start(

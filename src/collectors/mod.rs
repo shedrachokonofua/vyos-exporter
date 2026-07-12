@@ -41,6 +41,60 @@ pub use services::ServicesCollector;
 pub use suricata::SuricataCollector;
 pub use system::SystemCollector;
 
+/// Builds every enabled collector from config, registering each render
+/// collector into `registry`. Shared by `main.rs` and the e2e harness so both
+/// exercise the identical config-driven, `enabled`-gated wiring.
+pub fn build_collectors(
+    config: &crate::config::Config,
+    registry: &mut prometheus_client::registry::Registry,
+) -> Vec<Arc<dyn Collector>> {
+    let mut collectors: Vec<Arc<dyn Collector>> = Vec::new();
+
+    macro_rules! register {
+        ($cfg:expr, $ctor:ident $(, $arg:expr)*) => {{
+            let c = &$cfg;
+            if c.enabled {
+                let (col, r) = $ctor::new(c.interval, c.timeout $(, $arg)*);
+                registry.register_collector(Box::new(r));
+                collectors.push(Arc::new(col));
+            }
+        }};
+    }
+
+    register!(config.collectors.conntrack, ConntrackCollector);
+    register!(config.collectors.nat, NatCollector);
+    register!(
+        config.collectors.system,
+        SystemCollector,
+        config.collectors.system.persistent_filesystems.clone()
+    );
+    register!(config.collectors.dns, DnsCollector);
+    register!(config.collectors.router_info, RouterInfoCollector);
+    register!(config.collectors.neighbors, NeighborsCollector);
+    register!(config.collectors.firewall, FirewallCollector);
+    register!(
+        config.collectors.services,
+        ServicesCollector,
+        config.collectors.services.services.clone(),
+        config.collectors.services.optional_services.clone()
+    );
+    register!(
+        config.collectors.suricata,
+        SuricataCollector,
+        vec![config.collectors.suricata.interface.clone()]
+    );
+    register!(config.collectors.time, NtpCollector);
+    register!(config.collectors.lldp, LldpCollector);
+    register!(config.collectors.dhcp, DhcpCollector);
+    register!(
+        config.collectors.connectivity,
+        ConnectivityCollector,
+        config.collectors.connectivity.wan_interfaces.clone()
+    );
+
+    collectors
+}
+
 /// Shared context passed to every collector cycle.
 #[derive(Clone)]
 pub struct CollectorCtx {

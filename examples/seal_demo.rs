@@ -13,7 +13,7 @@ use std::sync::Arc;
 use chrono::Utc;
 use prometheus_client::registry::Registry;
 use vyos_exporter::clock::FakeClock;
-use vyos_exporter::collectors::*;
+use vyos_exporter::collectors::DhcpCollector;
 use vyos_exporter::config::Config;
 use vyos_exporter::outputs::prometheus::SelfMetrics;
 use vyos_exporter::runtime::Runtime;
@@ -65,7 +65,10 @@ interface = "eth0"
     let mut registry = Registry::default();
     let self_metrics = SelfMetrics::new(&mut registry);
 
-    let (collector, _render) = DhcpCollector::new();
+    let (collector, _render) = DhcpCollector::new(
+        std::time::Duration::from_secs(30),
+        std::time::Duration::from_secs(5),
+    );
     let collectors: Vec<Arc<dyn vyos_exporter::collectors::Collector>> = vec![Arc::new(collector)];
 
     let rt = tokio::runtime::Builder::new_current_thread()

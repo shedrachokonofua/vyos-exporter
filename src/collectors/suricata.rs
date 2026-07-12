@@ -24,8 +24,6 @@ use crate::outputs::prometheus::CachedSnapshot;
 use crate::outputs::state_store::PrevState;
 use crate::sources::operations;
 
-const INTERVAL: Duration = Duration::from_secs(30);
-const TIMEOUT: Duration = Duration::from_secs(5);
 const SOURCE_TYPE: &str = "vyos_suricata";
 
 /// Label carrying an interface name.
@@ -60,18 +58,29 @@ struct SuricataData {
 pub struct SuricataCollector {
     cache: Arc<CachedSnapshot<SuricataData>>,
     interfaces: Vec<String>,
+    interval: Duration,
+    timeout: Duration,
 }
 
 impl SuricataCollector {
     /// Creates a new collector over the configured interface list.
-    pub fn new(interfaces: Vec<String>) -> (Self, SuricataRender) {
+    pub fn new(
+        interval: Duration,
+        timeout: Duration,
+        interfaces: Vec<String>,
+    ) -> (Self, SuricataRender) {
         let cache = Arc::new(CachedSnapshot::new());
         (
             Self {
                 cache: cache.clone(),
                 interfaces,
+                interval,
+                timeout,
             },
-            SuricataRender { cache },
+            SuricataRender {
+                cache,
+                max_age: interval * 3,
+            },
         )
     }
 }
@@ -80,6 +89,7 @@ impl SuricataCollector {
 #[derive(Debug)]
 pub struct SuricataRender {
     cache: Arc<CachedSnapshot<SuricataData>>,
+    max_age: Duration,
 }
 
 fn encode_counter_opt(
@@ -110,7 +120,7 @@ fn encode_gauge_opt(
 
 impl PromCollector for SuricataRender {
     fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), std::fmt::Error> {
-        let Some(snap) = self.cache.load() else {
+        let Some(snap) = self.cache.load_fresh(self.max_age) else {
             return Ok(());
         };
         let d = &snap.1;
@@ -379,11 +389,11 @@ impl Collector for SuricataCollector {
     }
 
     fn interval(&self) -> Duration {
-        INTERVAL
+        self.interval
     }
 
     fn timeout(&self) -> Duration {
-        TIMEOUT
+        self.timeout
     }
 
     fn source_type(&self) -> Option<&'static str> {
@@ -405,7 +415,7 @@ impl Collector for SuricataCollector {
         // counters (independently optional)
         if let Ok(payload) = ctx
             .runner
-            .run(&operations::SURICATA_COUNTERS, TIMEOUT)
+            .run(&operations::SURICATA_COUNTERS, self.timeout())
             .await
         {
             let msg = suricata_message(&payload.bytes, "counters")?;
@@ -416,7 +426,7 @@ impl Collector for SuricataCollector {
         // ruleset-stats (authoritative rule counts)
         if let Ok(payload) = ctx
             .runner
-            .run(&operations::SURICATA_RULESET_STATS, TIMEOUT)
+            .run(&operations::SURICATA_RULESET_STATS, self.timeout())
             .await
         {
             let msg = suricata_message(&payload.bytes, "ruleset")?;
@@ -427,7 +437,7 @@ impl Collector for SuricataCollector {
         // eve.json freshness (FileStat)
         if let Ok(payload) = ctx
             .runner
-            .run(&operations::SURICATA_EVE_STAT, TIMEOUT)
+            .run(&operations::SURICATA_EVE_STAT, self.timeout())
             .await
         {
             let stat: serde_json::Value =
@@ -446,7 +456,7 @@ impl Collector for SuricataCollector {
             ];
             if let Ok(payload) = ctx
                 .runner
-                .run_with_args(&operations::SURICATA_IFACE_STAT, &args, TIMEOUT)
+                .run_with_args(&operations::SURICATA_IFACE_STAT, &args, self.timeout())
                 .await
             {
                 let msg = suricata_message(&payload.bytes, "iface")?;
@@ -563,7 +573,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let runner = Arc::new(FixtureRunner::new(fixtures_dir()));
         let (ctx, mut registry) = ctx_with(runner, tmp.path().to_path_buf(), None);
-        let (collector, render_col) = SuricataCollector::new(vec!["eth0".to_string()]);
+        let (collector, render_col) = SuricataCollector::new(
+            Duration::from_secs(30),
+            Duration::from_secs(5),
+            vec!["eth0".to_string()],
+        );
         registry.register_collector(Box::new(render_col));
 
         let hint = AtomicUsize::new(0);
@@ -587,7 +601,8 @@ mod tests {
             SourceError::NotFound("socket down".to_string()),
         );
         let (ctx, mut registry) = ctx_with(runner, tmp.path().to_path_buf(), None);
-        let (collector, render_col) = SuricataCollector::new(vec![]);
+        let (collector, render_col) =
+            SuricataCollector::new(Duration::from_secs(30), Duration::from_secs(5), vec![]);
         registry.register_collector(Box::new(render_col));
 
         collector.run_cycle(&ctx, &meta()).await.unwrap();
@@ -607,7 +622,8 @@ mod tests {
             br#"{"message":{},"return":"NOK"}"#.to_vec(),
         );
         let (ctx, _registry) = ctx_with(runner, tmp.path().to_path_buf(), None);
-        let (collector, _render) = SuricataCollector::new(vec![]);
+        let (collector, _render) =
+            SuricataCollector::new(Duration::from_secs(30), Duration::from_secs(5), vec![]);
 
         let err = collector.run_cycle(&ctx, &meta()).await.unwrap_err();
         assert!(matches!(err, CollectorError::Internal(_)));
@@ -632,7 +648,8 @@ mod tests {
             tmp.path().to_path_buf(),
             Some(DeliveryHandle::new(tx, Duration::from_secs(5))),
         );
-        let (collector, _render) = SuricataCollector::new(vec![]);
+        let (collector, _render) =
+            SuricataCollector::new(Duration::from_secs(30), Duration::from_secs(5), vec![]);
 
         collector.run_cycle(&ctx, &meta()).await.unwrap();
         assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 0);

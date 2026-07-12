@@ -25,8 +25,6 @@ use crate::outputs::prometheus::CachedSnapshot;
 use crate::outputs::state_store::PrevState;
 use crate::sources::operations;
 
-const INTERVAL: Duration = Duration::from_secs(15);
-const TIMEOUT: Duration = Duration::from_secs(5);
 const SOURCE_TYPE: &str = "vyos_connectivity";
 
 // --- Labels ---
@@ -101,18 +99,29 @@ struct ConnData {
 pub struct ConnectivityCollector {
     cache: Arc<CachedSnapshot<ConnData>>,
     wan_interfaces: Vec<String>,
+    interval: Duration,
+    timeout: Duration,
 }
 
 impl ConnectivityCollector {
     /// Creates a new collector over the configured WAN interface list.
-    pub fn new(wan_interfaces: Vec<String>) -> (Self, ConnectivityRender) {
+    pub fn new(
+        interval: Duration,
+        timeout: Duration,
+        wan_interfaces: Vec<String>,
+    ) -> (Self, ConnectivityRender) {
         let cache = Arc::new(CachedSnapshot::new());
         (
             Self {
                 cache: cache.clone(),
                 wan_interfaces,
+                interval,
+                timeout,
             },
-            ConnectivityRender { cache },
+            ConnectivityRender {
+                cache,
+                max_age: interval * 3,
+            },
         )
     }
 
@@ -142,11 +151,12 @@ fn is_scoped_interface(name: &str) -> bool {
 #[derive(Debug)]
 pub struct ConnectivityRender {
     cache: Arc<CachedSnapshot<ConnData>>,
+    max_age: Duration,
 }
 
 impl PromCollector for ConnectivityRender {
     fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), std::fmt::Error> {
-        let Some(snap) = self.cache.load() else {
+        let Some(snap) = self.cache.load_fresh(self.max_age) else {
             return Ok(());
         };
         let d = &snap.1;
@@ -606,11 +616,11 @@ impl Collector for ConnectivityCollector {
     }
 
     fn interval(&self) -> Duration {
-        INTERVAL
+        self.interval
     }
 
     fn timeout(&self) -> Duration {
-        TIMEOUT
+        self.timeout
     }
 
     fn source_type(&self) -> Option<&'static str> {
@@ -626,7 +636,7 @@ impl Collector for ConnectivityCollector {
         ctx: &CollectorCtx,
         meta: &SnapshotMeta,
     ) -> Result<CycleReport, CollectorError> {
-        let link = ctx.runner.run(&operations::IP_LINK, TIMEOUT).await?;
+        let link = ctx.runner.run(&operations::IP_LINK, self.timeout()).await?;
         let ifaces = parse_links(&link.bytes, |n| self.role_of(n))?;
 
         let mut data = ConnData {
@@ -635,13 +645,20 @@ impl Collector for ConnectivityCollector {
         };
 
         // Routes (v4 + v6).
-        let r4 = ctx.runner.run(&operations::IP_ROUTE_V4, TIMEOUT).await?;
+        let r4 = ctx
+            .runner
+            .run(&operations::IP_ROUTE_V4, self.timeout())
+            .await?;
         let (def4, counts4) = parse_routes(&r4.bytes)?;
         data.default_routes.push(("ipv4", def4));
         for (source, c) in counts4 {
             data.route_entries.push(("ipv4", source, c));
         }
-        if let Ok(r6) = ctx.runner.run(&operations::IP_ROUTE_V6, TIMEOUT).await {
+        if let Ok(r6) = ctx
+            .runner
+            .run(&operations::IP_ROUTE_V6, self.timeout())
+            .await
+        {
             let (def6, counts6) = parse_routes(&r6.bytes)?;
             data.default_routes.push(("ipv6", def6));
             for (source, c) in counts6 {
@@ -650,12 +667,12 @@ impl Collector for ConnectivityCollector {
         }
 
         // Kernel network events (procfs; each optional).
-        collect_kernel_events(ctx, &mut data).await;
+        collect_kernel_events(ctx, &mut data, self.timeout()).await;
 
         // WAN address observations + change events.
         let now = ctx.clock.now();
         let is_complete = meta.status == SnapshotStatus::Complete;
-        let (addrs, addr_ok) = match ctx.runner.run(&operations::IP_ADDR, TIMEOUT).await {
+        let (addrs, addr_ok) = match ctx.runner.run(&operations::IP_ADDR, self.timeout()).await {
             Ok(p) => (parse_wan_addresses(&p.bytes, &self.wan_interfaces)?, true),
             Err(_) => (BTreeMap::new(), false),
         };
@@ -707,13 +724,17 @@ impl Collector for ConnectivityCollector {
 }
 
 /// Collects kernel network-event counters from procfs, tolerating missing files.
-async fn collect_kernel_events(ctx: &CollectorCtx, data: &mut ConnData) {
-    async fn read_text(ctx: &CollectorCtx, op: &'static operations::Operation) -> Option<String> {
-        let payload = ctx.runner.run(op, TIMEOUT).await.ok()?;
+async fn collect_kernel_events(ctx: &CollectorCtx, data: &mut ConnData, timeout: Duration) {
+    async fn read_text(
+        ctx: &CollectorCtx,
+        op: &'static operations::Operation,
+        timeout: Duration,
+    ) -> Option<String> {
+        let payload = ctx.runner.run(op, timeout).await.ok()?;
         String::from_utf8(payload.bytes).ok()
     }
 
-    if let Some(text) = read_text(ctx, &operations::PROC_NET_SNMP).await {
+    if let Some(text) = read_text(ctx, &operations::PROC_NET_SNMP, timeout).await {
         push_opt(
             data,
             "ipv4",
@@ -745,7 +766,7 @@ async fn collect_kernel_events(ctx: &CollectorCtx, data: &mut ConnData) {
             snmp_field(&text, "Udp", "SndbufErrors"),
         );
     }
-    if let Some(text) = read_text(ctx, &operations::PROC_NET_NETSTAT).await {
+    if let Some(text) = read_text(ctx, &operations::PROC_NET_NETSTAT, timeout).await {
         push_opt(
             data,
             "ipv4",
@@ -765,7 +786,7 @@ async fn collect_kernel_events(ctx: &CollectorCtx, data: &mut ConnData) {
             snmp_field(&text, "TcpExt", "ListenDrops"),
         );
     }
-    if let Some(text) = read_text(ctx, &operations::PROC_NET_SNMP6).await {
+    if let Some(text) = read_text(ctx, &operations::PROC_NET_SNMP6, timeout).await {
         push_opt(
             data,
             "ipv6",
@@ -791,7 +812,7 @@ async fn collect_kernel_events(ctx: &CollectorCtx, data: &mut ConnData) {
             snmp6_field(&text, "Udp6SndbufErrors"),
         );
     }
-    if let Some(text) = read_text(ctx, &operations::PROC_SOFTNET).await {
+    if let Some(text) = read_text(ctx, &operations::PROC_SOFTNET, timeout).await {
         data.kernel_events
             .push(("all", "softnet_dropped", softnet_sum(&text, 1)));
         data.kernel_events
@@ -859,7 +880,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let runner = Arc::new(FixtureRunner::new(fixtures_dir()));
         let (ctx, mut registry) = ctx_with(runner, tmp.path().to_path_buf(), None);
-        let (collector, render_col) = ConnectivityCollector::new(vec!["eth0".to_string()]);
+        let (collector, render_col) = ConnectivityCollector::new(
+            Duration::from_secs(15),
+            Duration::from_secs(5),
+            vec!["eth0".to_string()],
+        );
         registry.register_collector(Box::new(render_col));
 
         let hint = AtomicUsize::new(0);
@@ -919,7 +944,11 @@ mod tests {
             tmp.path().to_path_buf(),
             Some(DeliveryHandle::new(tx, Duration::from_secs(5))),
         );
-        let (collector, _render) = ConnectivityCollector::new(vec!["eth0".to_string()]);
+        let (collector, _render) = ConnectivityCollector::new(
+            Duration::from_secs(15),
+            Duration::from_secs(5),
+            vec!["eth0".to_string()],
+        );
 
         collector.run_cycle(&ctx, &meta()).await.unwrap();
         drop(ctx);
@@ -944,7 +973,8 @@ mod tests {
         let runner = Arc::new(FixtureRunner::new(fixtures_dir()));
         runner.with_payload("ip_link", b"not json".to_vec());
         let (ctx, _registry) = ctx_with(runner, tmp.path().to_path_buf(), None);
-        let (collector, _render) = ConnectivityCollector::new(vec![]);
+        let (collector, _render) =
+            ConnectivityCollector::new(Duration::from_secs(15), Duration::from_secs(5), vec![]);
 
         let err = collector.run_cycle(&ctx, &meta()).await.unwrap_err();
         assert!(matches!(err, CollectorError::Parse(_)));

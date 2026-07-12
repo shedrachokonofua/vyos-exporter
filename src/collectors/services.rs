@@ -24,8 +24,6 @@ use crate::outputs::prometheus::CachedSnapshot;
 use crate::outputs::state_store::PrevState;
 use crate::sources::operations;
 
-const INTERVAL: Duration = Duration::from_secs(30);
-const TIMEOUT: Duration = Duration::from_secs(5);
 const SOURCE_TYPE: &str = "vyos_service";
 
 /// Label carrying a single service (unit) name.
@@ -59,19 +57,31 @@ pub struct ServicesCollector {
     services: Vec<String>,
     /// Optional units (installed but not paged); expected = 0.
     optional_services: Vec<String>,
+    interval: Duration,
+    timeout: Duration,
 }
 
 impl ServicesCollector {
     /// Creates a new collector over the configured unit lists.
-    pub fn new(services: Vec<String>, optional_services: Vec<String>) -> (Self, ServicesRender) {
+    pub fn new(
+        interval: Duration,
+        timeout: Duration,
+        services: Vec<String>,
+        optional_services: Vec<String>,
+    ) -> (Self, ServicesRender) {
         let cache = Arc::new(CachedSnapshot::new());
         (
             Self {
                 cache: cache.clone(),
                 services,
                 optional_services,
+                interval,
+                timeout,
             },
-            ServicesRender { cache },
+            ServicesRender {
+                cache,
+                max_age: interval * 3,
+            },
         )
     }
 
@@ -87,11 +97,12 @@ impl ServicesCollector {
 #[derive(Debug)]
 pub struct ServicesRender {
     cache: Arc<CachedSnapshot<ServicesData>>,
+    max_age: Duration,
 }
 
 impl PromCollector for ServicesRender {
     fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), std::fmt::Error> {
-        let Some(snap) = self.cache.load() else {
+        let Some(snap) = self.cache.load_fresh(self.max_age) else {
             return Ok(());
         };
         let data = &snap.1;
@@ -253,11 +264,11 @@ impl Collector for ServicesCollector {
     }
 
     fn interval(&self) -> Duration {
-        INTERVAL
+        self.interval
     }
 
     fn timeout(&self) -> Duration {
-        TIMEOUT
+        self.timeout
     }
 
     fn source_type(&self) -> Option<&'static str> {
@@ -276,7 +287,7 @@ impl Collector for ServicesCollector {
         let units_arg = self.all_units();
         let payload = ctx
             .runner
-            .run_with_args(&operations::SYSTEMCTL_SHOW, &units_arg, TIMEOUT)
+            .run_with_args(&operations::SYSTEMCTL_SHOW, &units_arg, self.timeout())
             .await?;
         let units = parse_units(&payload.bytes, &self.services)?;
 
@@ -379,6 +390,8 @@ mod tests {
         let runner = Arc::new(FixtureRunner::new(fixtures_dir()));
         let (ctx, mut registry) = ctx_with(runner, tmp.path().to_path_buf(), None);
         let (collector, render_col) = ServicesCollector::new(
+            Duration::from_secs(30),
+            Duration::from_secs(5),
             vec![
                 "vyos-firewall.service".to_string(),
                 "vyos-dhcp.service".to_string(),
@@ -419,8 +432,12 @@ mod tests {
             tmp.path().to_path_buf(),
             Some(DeliveryHandle::new(tx, Duration::from_secs(5))),
         );
-        let (collector, _render) =
-            ServicesCollector::new(vec!["vyos-firewall.service".to_string()], vec![]);
+        let (collector, _render) = ServicesCollector::new(
+            Duration::from_secs(30),
+            Duration::from_secs(5),
+            vec!["vyos-firewall.service".to_string()],
+            vec![],
+        );
 
         // Cycle 1: baseline, no events.
         collector.run_cycle(&ctx, &meta()).await.unwrap();

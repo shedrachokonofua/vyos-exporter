@@ -23,8 +23,6 @@ use crate::outputs::prometheus::CachedSnapshot;
 use crate::outputs::state_store::PrevState;
 use crate::sources::operations;
 
-const INTERVAL: Duration = Duration::from_secs(60);
-const TIMEOUT: Duration = Duration::from_secs(5);
 const SOURCE_TYPE: &str = "vyos_router";
 
 /// Labels for the version info metric.
@@ -52,17 +50,24 @@ struct RouterData {
 /// Router-info collector with a lock-free cached snapshot.
 pub struct RouterInfoCollector {
     cache: Arc<CachedSnapshot<RouterData>>,
+    interval: Duration,
+    timeout: Duration,
 }
 
 impl RouterInfoCollector {
     /// Creates a new collector and its scrape-time renderer.
-    pub fn new() -> (Self, RouterInfoRender) {
+    pub fn new(interval: Duration, timeout: Duration) -> (Self, RouterInfoRender) {
         let cache = Arc::new(CachedSnapshot::new());
         (
             Self {
                 cache: cache.clone(),
+                interval,
+                timeout,
             },
-            RouterInfoRender { cache },
+            RouterInfoRender {
+                cache,
+                max_age: interval * 3,
+            },
         )
     }
 }
@@ -71,11 +76,12 @@ impl RouterInfoCollector {
 #[derive(Debug)]
 pub struct RouterInfoRender {
     cache: Arc<CachedSnapshot<RouterData>>,
+    max_age: Duration,
 }
 
 impl PromCollector for RouterInfoRender {
     fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), std::fmt::Error> {
-        let Some(snap) = self.cache.load() else {
+        let Some(snap) = self.cache.load_fresh(self.max_age) else {
             return Ok(());
         };
         let data = &snap.1;
@@ -220,11 +226,11 @@ impl Collector for RouterInfoCollector {
     }
 
     fn interval(&self) -> Duration {
-        INTERVAL
+        self.interval
     }
 
     fn timeout(&self) -> Duration {
-        TIMEOUT
+        self.timeout
     }
 
     fn source_type(&self) -> Option<&'static str> {
@@ -244,18 +250,24 @@ impl Collector for RouterInfoCollector {
 
         let version = ctx
             .runner
-            .run(&operations::VYOS_VERSION_JSON, TIMEOUT)
+            .run(&operations::VYOS_VERSION_JSON, self.timeout())
             .await?;
         let (v, r) = parse_version(&version.bytes)?;
         data.version = Some(v);
         data.release = Some(r);
 
-        let uptime = ctx.runner.run(&operations::PROC_UPTIME, TIMEOUT).await?;
+        let uptime = ctx
+            .runner
+            .run(&operations::PROC_UPTIME, self.timeout())
+            .await?;
         let uptime_secs = parse_uptime_seconds(&uptime.bytes)?;
         let boot_time = ctx.clock.now().timestamp() - uptime_secs as i64;
         data.boot_time_seconds = Some(boot_time);
 
-        let config = ctx.runner.run(&operations::CONFIG_BOOT, TIMEOUT).await?;
+        let config = ctx
+            .runner
+            .run(&operations::CONFIG_BOOT, self.timeout())
+            .await?;
         let revision = config_revision(&config.bytes);
         data.config_revision = Some(revision.clone());
 
@@ -346,7 +358,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let runner = Arc::new(FixtureRunner::new(fixtures_dir()));
         let (ctx, mut registry) = make_ctx(runner, tmp.path().to_path_buf());
-        let (collector, render_col) = RouterInfoCollector::new();
+        let (collector, render_col) =
+            RouterInfoCollector::new(Duration::from_secs(60), Duration::from_secs(5));
         registry.register_collector(Box::new(render_col));
 
         let hint = AtomicUsize::new(0);
@@ -385,7 +398,8 @@ mod tests {
             self_metrics,
             instance: Arc::from("test-gw"),
         };
-        let (collector, _render) = RouterInfoCollector::new();
+        let (collector, _render) =
+            RouterInfoCollector::new(Duration::from_secs(60), Duration::from_secs(5));
 
         // Drain the delivery channel in the background, replying Ok and
         // recording how many records arrived.
@@ -421,7 +435,8 @@ mod tests {
             b"{\"release_train\":\"current\"}".to_vec(),
         );
         let (ctx, _registry) = make_ctx(runner, tmp.path().to_path_buf());
-        let (collector, _render) = RouterInfoCollector::new();
+        let (collector, _render) =
+            RouterInfoCollector::new(Duration::from_secs(60), Duration::from_secs(5));
 
         let err = collector.run_cycle(&ctx, &meta()).await.unwrap_err();
         assert!(matches!(err, CollectorError::VersionUnsupported(_)));

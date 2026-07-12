@@ -18,9 +18,6 @@ use crate::domain::snapshot::SnapshotMeta;
 use crate::outputs::prometheus::CachedSnapshot;
 use crate::sources::operations;
 
-const INTERVAL: Duration = Duration::from_secs(30);
-const TIMEOUT: Duration = Duration::from_secs(5);
-
 /// Label for memory state.
 #[derive(Clone, Hash, PartialEq, Eq, EncodeLabelSet, Debug)]
 struct MemLabel {
@@ -56,18 +53,29 @@ struct SystemData {
 pub struct SystemCollector {
     cache: Arc<CachedSnapshot<SystemData>>,
     filesystems: Vec<String>,
+    interval: Duration,
+    timeout: Duration,
 }
 
 impl SystemCollector {
     /// Creates a new collector over the configured filesystem mount paths.
-    pub fn new(filesystems: Vec<String>) -> (Self, SystemRender) {
+    pub fn new(
+        interval: Duration,
+        timeout: Duration,
+        filesystems: Vec<String>,
+    ) -> (Self, SystemRender) {
         let cache = Arc::new(CachedSnapshot::new());
         (
             Self {
                 cache: cache.clone(),
                 filesystems,
+                interval,
+                timeout,
             },
-            SystemRender { cache },
+            SystemRender {
+                cache,
+                max_age: interval * 3,
+            },
         )
     }
 }
@@ -76,11 +84,12 @@ impl SystemCollector {
 #[derive(Debug)]
 pub struct SystemRender {
     cache: Arc<CachedSnapshot<SystemData>>,
+    max_age: Duration,
 }
 
 impl PromCollector for SystemRender {
     fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), std::fmt::Error> {
-        let Some(snap) = self.cache.load() else {
+        let Some(snap) = self.cache.load_fresh(self.max_age) else {
             return Ok(());
         };
         let data = &snap.1;
@@ -247,11 +256,11 @@ impl Collector for SystemCollector {
     }
 
     fn interval(&self) -> Duration {
-        INTERVAL
+        self.interval
     }
 
     fn timeout(&self) -> Duration {
-        TIMEOUT
+        self.timeout
     }
 
     fn source_type(&self) -> Option<&'static str> {
@@ -269,13 +278,22 @@ impl Collector for SystemCollector {
     ) -> Result<CycleReport, CollectorError> {
         let mut data = SystemData::default();
 
-        let mem = ctx.runner.run(&operations::PROC_MEMINFO, TIMEOUT).await?;
+        let mem = ctx
+            .runner
+            .run(&operations::PROC_MEMINFO, self.timeout())
+            .await?;
         parse_meminfo(&mem.bytes, &mut data.memory)?;
 
-        let load = ctx.runner.run(&operations::PROC_LOADAVG, TIMEOUT).await?;
+        let load = ctx
+            .runner
+            .run(&operations::PROC_LOADAVG, self.timeout())
+            .await?;
         parse_loadavg(&load.bytes, &mut data.load)?;
 
-        let up = ctx.runner.run(&operations::PROC_UPTIME, TIMEOUT).await?;
+        let up = ctx
+            .runner
+            .run(&operations::PROC_UPTIME, self.timeout())
+            .await?;
         data.uptime_seconds = Some(parse_uptime(&up.bytes)?);
 
         // Configured filesystems only (no auto-detection). A single filesystem
@@ -284,7 +302,7 @@ impl Collector for SystemCollector {
             let args = [mount.clone()];
             match ctx
                 .runner
-                .run_with_args(&operations::STATVFS, &args, TIMEOUT)
+                .run_with_args(&operations::STATVFS, &args, self.timeout())
                 .await
             {
                 Ok(payload) => parse_statvfs(&payload.bytes, mount, &mut data.filesystems)?,
@@ -354,7 +372,11 @@ mod tests {
             br#"{"f_bsize":4096,"f_frsize":4096,"f_blocks":1000000,"f_bfree":400000,"f_bavail":350000,"f_files":0,"f_ffree":0,"f_favail":0}"#.to_vec(),
         );
         let (ctx, mut registry) = make_ctx(runner);
-        let (collector, render_col) = SystemCollector::new(vec!["/config".to_string()]);
+        let (collector, render_col) = SystemCollector::new(
+            Duration::from_secs(30),
+            Duration::from_secs(5),
+            vec!["/config".to_string()],
+        );
         registry.register_collector(Box::new(render_col));
 
         let hint = AtomicUsize::new(0);
@@ -380,7 +402,8 @@ mod tests {
         let runner = Arc::new(FixtureRunner::new(fixtures_dir()));
         runner.with_payload("proc_meminfo", b"garbage without keys\n".to_vec());
         let (ctx, _registry) = make_ctx(runner);
-        let (collector, _render) = SystemCollector::new(vec![]);
+        let (collector, _render) =
+            SystemCollector::new(Duration::from_secs(30), Duration::from_secs(5), vec![]);
 
         let err = collector.run_cycle(&ctx, &meta()).await.unwrap_err();
         assert!(matches!(err, CollectorError::Parse(_)));
@@ -390,7 +413,8 @@ mod tests {
     async fn test_system_no_filesystems_configured() {
         let runner = Arc::new(FixtureRunner::new(fixtures_dir()));
         let (ctx, mut registry) = make_ctx(runner);
-        let (collector, render_col) = SystemCollector::new(vec![]);
+        let (collector, render_col) =
+            SystemCollector::new(Duration::from_secs(30), Duration::from_secs(5), vec![]);
         registry.register_collector(Box::new(render_col));
 
         collector.run_cycle(&ctx, &meta()).await.unwrap();

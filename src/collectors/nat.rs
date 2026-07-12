@@ -20,9 +20,6 @@ use crate::outputs::prometheus::CachedSnapshot;
 use crate::sources::operations;
 use crate::sources::{SourceError, SourceRunner};
 
-const INTERVAL: Duration = Duration::from_secs(15);
-const TIMEOUT: Duration = Duration::from_secs(5);
-
 /// Labels for NAT rule counters.
 #[derive(Clone, Hash, PartialEq, Eq, EncodeLabelSet, Debug)]
 struct RuleLabels {
@@ -48,17 +45,24 @@ struct NatData {
 /// NAT collector with a lock-free cached snapshot.
 pub struct NatCollector {
     cache: Arc<CachedSnapshot<NatData>>,
+    interval: Duration,
+    timeout: Duration,
 }
 
 impl NatCollector {
     /// Creates a new collector and its scrape-time renderer.
-    pub fn new() -> (Self, NatRender) {
+    pub fn new(interval: Duration, timeout: Duration) -> (Self, NatRender) {
         let cache = Arc::new(CachedSnapshot::new());
         (
             Self {
                 cache: cache.clone(),
+                interval,
+                timeout,
             },
-            NatRender { cache },
+            NatRender {
+                cache,
+                max_age: interval * 3,
+            },
         )
     }
 }
@@ -67,11 +71,12 @@ impl NatCollector {
 #[derive(Debug)]
 pub struct NatRender {
     cache: Arc<CachedSnapshot<NatData>>,
+    max_age: Duration,
 }
 
 impl PromCollector for NatRender {
     fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), std::fmt::Error> {
-        let Some(snap) = self.cache.load() else {
+        let Some(snap) = self.cache.load_fresh(self.max_age) else {
             return Ok(());
         };
         let data = &snap.1;
@@ -153,8 +158,9 @@ async fn collect_direction(
     op: &'static operations::Operation,
     kind: &'static str,
     out: &mut Vec<NatRule>,
+    timeout: Duration,
 ) -> Result<bool, CollectorError> {
-    match runner.run(op, TIMEOUT).await {
+    match runner.run(op, timeout).await {
         Ok(payload) => {
             parse_rules(&payload.bytes, kind, out)?;
             Ok(true)
@@ -172,11 +178,11 @@ impl Collector for NatCollector {
     }
 
     fn interval(&self) -> Duration {
-        INTERVAL
+        self.interval
     }
 
     fn timeout(&self) -> Duration {
-        TIMEOUT
+        self.timeout
     }
 
     fn source_type(&self) -> Option<&'static str> {
@@ -199,6 +205,7 @@ impl Collector for NatCollector {
             &operations::NAT_SOURCE_STATS,
             "source",
             &mut rules,
+            self.timeout(),
         )
         .await;
         let dst = collect_direction(
@@ -206,6 +213,7 @@ impl Collector for NatCollector {
             &operations::NAT_DEST_STATS,
             "destination",
             &mut rules,
+            self.timeout(),
         )
         .await;
 
@@ -271,7 +279,8 @@ mod tests {
     async fn test_nat_cycle_and_render() {
         let runner = Arc::new(FixtureRunner::new(fixtures_dir()));
         let (ctx, mut registry) = make_ctx(runner);
-        let (collector, render_col) = NatCollector::new();
+        let (collector, render_col) =
+            NatCollector::new(Duration::from_secs(15), Duration::from_secs(5));
         registry.register_collector(Box::new(render_col));
 
         let hint = AtomicUsize::new(0);
@@ -290,7 +299,8 @@ mod tests {
         runner.with_payload("nat_source_stats", b"[]".to_vec());
         runner.with_payload("nat_dest_stats", b"[]".to_vec());
         let (ctx, mut registry) = make_ctx(runner);
-        let (collector, render_col) = NatCollector::new();
+        let (collector, render_col) =
+            NatCollector::new(Duration::from_secs(15), Duration::from_secs(5));
         registry.register_collector(Box::new(render_col));
 
         collector.run_cycle(&ctx, &meta()).await.unwrap();
@@ -306,7 +316,8 @@ mod tests {
             SourceError::NotFound("destination nat unconfigured".to_string()),
         );
         let (ctx, mut registry) = make_ctx(runner);
-        let (collector, render_col) = NatCollector::new();
+        let (collector, render_col) =
+            NatCollector::new(Duration::from_secs(15), Duration::from_secs(5));
         registry.register_collector(Box::new(render_col));
 
         collector.run_cycle(&ctx, &meta()).await.unwrap();
@@ -329,7 +340,8 @@ mod tests {
             SourceError::Permission("no sudo".to_string()),
         );
         let (ctx, _registry) = make_ctx(runner);
-        let (collector, _render) = NatCollector::new();
+        let (collector, _render) =
+            NatCollector::new(Duration::from_secs(15), Duration::from_secs(5));
 
         let err = collector.run_cycle(&ctx, &meta()).await.unwrap_err();
         assert_eq!(err.class(), crate::error::ErrorClass::Permission);
@@ -342,7 +354,8 @@ mod tests {
         let runner = Arc::new(FixtureRunner::new(fixtures_dir()));
         runner.with_payload("nat_source_stats", b"not json".to_vec());
         let (ctx, _registry) = make_ctx(runner);
-        let (collector, _render) = NatCollector::new();
+        let (collector, _render) =
+            NatCollector::new(Duration::from_secs(15), Duration::from_secs(5));
 
         let err = collector.run_cycle(&ctx, &meta()).await.unwrap_err();
         assert!(matches!(err, CollectorError::Parse(_)));

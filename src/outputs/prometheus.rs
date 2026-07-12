@@ -10,7 +10,7 @@ use prometheus_client::metrics::histogram::Histogram;
 use prometheus_client::registry::Registry;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 // --- Metric Labels ---
 
@@ -295,6 +295,19 @@ impl<T> CachedSnapshot<T> {
     /// Returns the cached snapshot, if present.
     pub fn load(&self) -> Option<Arc<(Instant, T)>> {
         self.inner.load_full()
+    }
+
+    /// Returns the cached snapshot only if it is younger than `max_age`.
+    /// A collector that stops producing snapshots (dead/failing) stops
+    /// exporting series once its last snapshot ages out — metrics never go
+    /// permanently stale.
+    pub fn load_fresh(&self, max_age: Duration) -> Option<Arc<(Instant, T)>> {
+        let snap = self.inner.load_full()?;
+        if snap.0.elapsed() <= max_age {
+            Some(snap)
+        } else {
+            None
+        }
     }
 
     /// Clears the cached snapshot.

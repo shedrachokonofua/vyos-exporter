@@ -57,15 +57,17 @@ interface = "eth0"
     let mut registry = prometheus_client::registry::Registry::default();
     let self_metrics = vyos_exporter::outputs::prometheus::SelfMetrics::new(&mut registry);
 
-    use vyos_exporter::collectors::*;
+    // Build DHCP + firewall + conntrack directly (isolation test needs a small,
+    // fixed set with pre-injected firewall errors).
+    use vyos_exporter::collectors::{ConntrackCollector, DhcpCollector, FirewallCollector};
     let mut collectors: Vec<Arc<dyn vyos_exporter::collectors::Collector>> = Vec::new();
-    let (c, r) = DhcpCollector::new();
+    let (c, r) = DhcpCollector::new(Duration::from_secs(30), Duration::from_secs(5));
     registry.register_collector(Box::new(r));
     collectors.push(Arc::new(c));
-    let (c, r) = FirewallCollector::new();
+    let (c, r) = FirewallCollector::new(Duration::from_secs(30), Duration::from_secs(5));
     registry.register_collector(Box::new(r));
     collectors.push(Arc::new(c));
-    let (c, r) = ConntrackCollector::new();
+    let (c, r) = ConntrackCollector::new(Duration::from_secs(15), Duration::from_secs(5));
     registry.register_collector(Box::new(r));
     collectors.push(Arc::new(c));
 
