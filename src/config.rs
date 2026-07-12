@@ -675,8 +675,17 @@ fn validate_config(config: &Config) -> Result<(), ConfigError> {
     if !config.observations.sealed_suffix.starts_with('.') {
         errors.push("observations.sealed_suffix must start with '.'".to_string());
     }
-    if config.observations.staging_suffix == config.observations.sealed_suffix {
-        errors.push("observations.staging_suffix and sealed_suffix must be different".to_string());
+    let staging = &config.observations.staging_suffix;
+    let sealed = &config.observations.sealed_suffix;
+    // Suffix classification must be unambiguous: equal suffixes, or one being a
+    // suffix of the other, would let a sealed file be quarantined as staging (or
+    // vice versa) on the next startup. `ends_with` covers equality in both
+    // directions, so a single symmetric check suffices.
+    if staging.ends_with(sealed.as_str()) || sealed.ends_with(staging.as_str()) {
+        errors.push(
+            "observations.staging_suffix and sealed_suffix must not be suffixes of one another"
+                .to_string(),
+        );
     }
 
     // Validate max_records_per_file
@@ -938,7 +947,40 @@ interface = "eth0"
             result
                 .unwrap_err()
                 .to_string()
-                .contains("must be different")
+                .contains("must not be suffixes of one another")
+        );
+    }
+
+    #[test]
+    fn test_invalid_suffixes_overlapping() {
+        let config_str = r#"
+[router]
+instance = "gateway-1"
+state_directory = "/var/lib/vyos-exporter"
+
+[observations]
+directory = "/config/vyos-exporter/observations"
+staging_suffix = ".tmp"
+sealed_suffix = ".stage.tmp"
+
+[collectors.services]
+services = ["vyos-firewall.service"]
+
+[collectors.connectivity]
+wan_interfaces = ["eth0"]
+
+[collectors.suricata]
+interface = "eth0"
+"#;
+        let mut config: Config = toml::from_str(config_str).unwrap();
+        config.post_process();
+        let result = validate_config(&config);
+        assert!(result.is_err());
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("must not be suffixes of one another")
         );
     }
 
