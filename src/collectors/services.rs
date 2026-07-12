@@ -14,6 +14,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use prometheus_client::collector::Collector as PromCollector;
 use prometheus_client::encoding::{DescriptorEncoder, EncodeLabelSet, EncodeMetric};
+use prometheus_client::metrics::counter::Counter;
 use prometheus_client::metrics::family::Family;
 use prometheus_client::metrics::gauge::Gauge;
 
@@ -112,7 +113,7 @@ impl PromCollector for ServicesRender {
 
         let up = Family::<ServiceLabel, Gauge>::default();
         let failed = Family::<ServiceLabel, Gauge>::default();
-        let restarts = Family::<ServiceLabel, Gauge>::default();
+        let restarts = Family::<ServiceLabel, Counter>::default();
         let ts = Family::<ServiceLabel, Gauge>::default();
         let expected = Family::<ServiceLabel, Gauge>::default();
 
@@ -122,9 +123,9 @@ impl PromCollector for ServicesRender {
             };
             up.get_or_create(&label).set(i64::from(u.active));
             failed.get_or_create(&label).set(i64::from(u.failed));
-            restarts.get_or_create(&label).set(u.restarts as i64);
-            // ActiveEnterTimestampMonotonic is microseconds since boot; expose
-            // as seconds. Zero means "never entered active" -> report 0.
+            restarts.get_or_create(&label).inc_by(u.restarts);
+            // ActiveEnterTimestampMonotonic is microseconds since boot; expose as
+            // monotonic seconds since boot (resets on reboot, not wall-clock).
             let secs = (u.active_enter_monotonic_us / 1_000_000) as i64;
             ts.get_or_create(&label).set(secs);
             expected.get_or_create(&label).set(i64::from(u.expected));
@@ -152,7 +153,7 @@ impl PromCollector for ServicesRender {
         )?;
         restarts.encode(m)?;
         let m = encoder.encode_descriptor(
-            "vyos_service_state_change_timestamp_seconds",
+            "vyos_service_active_enter_monotonic_seconds",
             "Service last active-enter time (monotonic seconds since boot)",
             None,
             ts.metric_type(),
@@ -407,7 +408,13 @@ mod tests {
         let out = render(&registry, &hint);
         assert!(out.contains("vyos_service_up{service=\"vyos-firewall.service\"} 1"));
         assert!(out.contains("vyos_service_failed{service=\"vyos-suricata.service\"} 1"));
-        assert!(out.contains("vyos_service_restarts{service=\"vyos-suricata.service\"} 3"));
+        assert!(out.contains("vyos_service_restarts_total{service=\"vyos-suricata.service\"} 3"));
+        // Monotonic active-enter exposed honestly (15234567us -> 15s), not as a
+        // wall-clock timestamp.
+        assert!(out.contains(
+            "vyos_service_active_enter_monotonic_seconds{service=\"vyos-firewall.service\"} 15"
+        ));
+        assert!(!out.contains("vyos_service_state_change_timestamp_seconds"));
         // firewall + dhcp expected (in services), suricata optional -> 0
         assert!(out.contains("vyos_service_expected{service=\"vyos-firewall.service\"} 1"));
         assert!(out.contains("vyos_service_expected{service=\"vyos-suricata.service\"} 0"));

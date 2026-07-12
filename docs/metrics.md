@@ -130,8 +130,8 @@ on collector failure, not on an empty pool.
 |------|------|--------|-----------|
 | `vyos_service_up` | gauge | `service` | systemctl_show |
 | `vyos_service_failed` | gauge | `service` | systemctl_show |
-| `vyos_service_restarts` | gauge | `service` | systemctl_show |
-| `vyos_service_state_change_timestamp_seconds` | gauge | `service` | systemctl_show |
+| `vyos_service_restarts_total` | counter | `service` | systemctl_show |
+| `vyos_service_active_enter_monotonic_seconds` | gauge | `service` | systemctl_show |
 | `vyos_service_expected` | gauge | `service` | config |
 
 ### Suricata (`vyos_suricata`)
