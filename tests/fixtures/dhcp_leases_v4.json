@@ -1,0 +1,6 @@
+[
+  {"ip_address": "192.168.1.100", "mac_address": "aa:bb:cc:dd:ee:01", "hostname": "laptop-1", "pool": "LAN", "state": "active", "start": "2026/07/11 08:00:00", "end": "2026/07/11 20:00:00", "origin": "dynamic"},
+  {"ip_address": "192.168.1.101", "mac_address": "aa:bb:cc:dd:ee:02", "hostname": "", "pool": "LAN", "state": "active", "start": "2026/07/11 09:00:00", "end": "2026/07/11 21:00:00", "origin": "dynamic"},
+  {"ip_address": "192.168.1.150", "mac_address": "zz:invalid:mac", "hostname": "bad-mac", "pool": "LAN", "state": "active", "start": "2026/07/11 09:30:00", "end": "2026/07/11 21:30:00", "origin": "dynamic"},
+  {"ip_address": "192.168.1.60", "mac_address": "aa:bb:cc:dd:ee:99", "hostname": "expired-host", "pool": "LAN", "state": "expired", "start": "2026/07/10 09:30:00", "end": "2026/07/10 21:30:00", "origin": "dynamic"}
+]

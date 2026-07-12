@@ -1,0 +1,18 @@
+{
+  "pkt4-discover-received": 1520,
+  "pkt4-offer-sent": 1518,
+  "pkt4-request-received": 1490,
+  "pkt4-ack-sent": 1488,
+  "pkt4-nak-sent": 2,
+  "pkt4-release-received": 340,
+  "pkt4-decline-received": 1,
+  "pkt4-parse-failed": 3,
+  "pkt4-receive-drop": 5,
+  "v4-allocation-fail": 4,
+  "v4-allocation-fail-shared-network": 1,
+  "v4-allocation-fail-subnet": 3,
+  "v4-reservation-conflicts": 2,
+  "declined-addresses": 1,
+  "v4-lease-reuses": 220,
+  "reclaimed-leases": 88
+}
