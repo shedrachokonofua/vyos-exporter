@@ -574,6 +574,9 @@ struct RawAddrInfo {
     family: String,
     #[serde(default)]
     local: String,
+    /// iproute2 address scope: "global", "link" (fe80::/link-local), "host".
+    #[serde(default)]
+    scope: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -596,12 +599,19 @@ fn parse_wan_addresses(
             continue;
         }
         for info in &a.addr_info {
-            let fam = if info.family == "inet6" {
-                "ipv6"
-            } else {
-                "ipv4"
+            // Only global-scope addresses are meaningful WAN addresses; skip
+            // link-local (fe80::/10, scope "link") and host scope, which churn
+            // and are not routable.
+            if !info.scope.is_empty() && info.scope != "global" {
+                continue;
+            }
+            let fam = match info.family.as_str() {
+                "inet6" => "ipv6",
+                "inet" => "ipv4",
+                // Unknown/link-layer family: not a WAN IP address.
+                _ => continue,
             };
-            // First address per family wins.
+            // First global address per family wins.
             out.entry(format!("{}|{}", a.ifname, fam))
                 .or_insert_with(|| info.local.clone());
         }
@@ -694,6 +704,22 @@ impl Collector for ConnectivityCollector {
                 .filter(|prior| *prior != addr);
             if let Some(prior) = changed {
                 records.push(Self::address_event(meta, now, iface, family, prior, addr));
+            }
+        }
+
+        // Family disappearance: a global address present in the prior baseline
+        // but absent now (with a successful probe) is a WAN address loss. Emit a
+        // change event to an empty new-address so consumers see the transition;
+        // the baseline is replaced below, dropping the stale entry.
+        if let (true, Some(base)) = (addr_ok, baseline) {
+            for (key, prior) in base {
+                if addrs.contains_key(key) {
+                    continue;
+                }
+                let Some((iface, family)) = key.split_once('|') else {
+                    continue;
+                };
+                records.push(Self::address_event(meta, now, iface, family, prior, ""));
             }
         }
 
@@ -986,5 +1012,90 @@ mod tests {
         assert!(!is_scoped_interface("lo"));
         assert!(!is_scoped_interface("veth9a"));
         assert!(!is_scoped_interface("docker0"));
+    }
+
+    #[test]
+    fn test_parse_wan_skips_link_local_and_unknown_family() {
+        let json = br#"[{"ifname":"eth0","addr_info":[
+            {"family":"inet6","local":"fe80::1","scope":"link"},
+            {"family":"inet6","local":"2001:db8::7","scope":"global"},
+            {"family":"inet","local":"203.0.113.7","scope":"global"},
+            {"family":"link/ether","local":"aa:bb:cc:dd:ee:ff"}
+        ]}]"#;
+        let wan = vec!["eth0".to_string()];
+        let out = parse_wan_addresses(json, &wan).unwrap();
+        // Global IPv6 chosen over the link-local fe80:: that appears first.
+        assert_eq!(
+            out.get("eth0|ipv6").map(String::as_str),
+            Some("2001:db8::7")
+        );
+        assert_eq!(
+            out.get("eth0|ipv4").map(String::as_str),
+            Some("203.0.113.7")
+        );
+        // No key for the link-layer family.
+        assert_eq!(out.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_connectivity_family_disappearance_event() {
+        // eth0 has ipv4+ipv6 in cycle 1; ipv6 disappears in cycle 2 -> event.
+        let tmp = tempfile::tempdir().unwrap();
+        let runner = Arc::new(FixtureRunner::new(fixtures_dir()));
+        let (tx, mut rx) =
+            tokio::sync::mpsc::channel::<crate::outputs::delivery_files::WriteRequest>(16);
+        let events = Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+        let ev2 = events.clone();
+        let drainer = tokio::spawn(async move {
+            while let Some(req) = rx.recv().await {
+                let mut g = ev2.lock().unwrap_or_else(|e| e.into_inner());
+                for r in &req.records {
+                    if let Some(e) = r.event {
+                        let fam = r
+                            .attributes
+                            .get("family")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let new = r
+                            .attributes
+                            .get("new_address")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        g.push((format!("{e}|{fam}"), new));
+                    }
+                }
+                let _ = req.reply.send(Ok(()));
+            }
+        });
+        let (ctx, _registry) = ctx_with(
+            runner.clone(),
+            tmp.path().to_path_buf(),
+            Some(DeliveryHandle::new(tx, Duration::from_secs(5))),
+        );
+        let (collector, _render) = ConnectivityCollector::new(
+            Duration::from_secs(15),
+            Duration::from_secs(5),
+            vec!["eth0".to_string()],
+        );
+
+        // Cycle 1: baseline with ipv4 + ipv6 on eth0.
+        collector.run_cycle(&ctx, &meta()).await.unwrap();
+        // Cycle 2: ipv6 gone from eth0.
+        runner.with_payload(
+            "ip_addr",
+            br#"[{"ifname":"eth0","addr_info":[{"family":"inet","local":"203.0.113.7","scope":"global"}]}]"#.to_vec(),
+        );
+        collector.run_cycle(&ctx, &meta()).await.unwrap();
+        drop(ctx);
+        let _ = drainer.await;
+
+        let evs = events.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(
+            evs.iter()
+                .any(|(k, new)| k == "wan_address_changed|ipv6" && new.is_empty()),
+            "expected ipv6 disappearance event, got: {evs:?}"
+        );
     }
 }
