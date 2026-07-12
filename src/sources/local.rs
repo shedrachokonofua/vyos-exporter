@@ -337,17 +337,6 @@ impl SourceRunner for ProductionRunner {
 mod tests {
     use super::*;
 
-    static ECHO_OP: Operation = Operation {
-        name: "echo",
-        kind: OpKind::Command {
-            argv: &["/bin/echo", "hello"],
-            privileged: false,
-        },
-        max_output_bytes: 1024,
-        parser_version: 1,
-        compat: "test",
-    };
-
     static CAT_OP: Operation = Operation {
         name: "cat_self",
         kind: OpKind::File { path: "Cargo.toml" },
@@ -366,10 +355,27 @@ mod tests {
 
     #[tokio::test]
     #[cfg(unix)]
-    async fn test_production_runner_command_echo() {
+    async fn test_production_runner_command() {
+        let executable = std::env::current_exe()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let executable: &'static str = Box::leak(executable.into_boxed_str());
+        let argv: &'static [&'static str] =
+            Box::leak(vec![executable, "--help"].into_boxed_slice());
+        let op: &'static Operation = Box::leak(Box::new(Operation {
+            name: "test_executable",
+            kind: OpKind::Command {
+                argv,
+                privileged: false,
+            },
+            max_output_bytes: 16 * 1024,
+            parser_version: 1,
+            compat: "test",
+        }));
         let runner = ProductionRunner::new(PathBuf::from("/usr/bin/sudo"), 2);
-        let res = runner.run(&ECHO_OP, Duration::from_secs(2)).await.unwrap();
-        assert_eq!(std::str::from_utf8(&res.bytes).unwrap().trim(), "hello");
+        let res = runner.run(op, Duration::from_secs(2)).await.unwrap();
+        assert!(std::str::from_utf8(&res.bytes).unwrap().contains("Usage:"));
     }
 
     #[tokio::test]
