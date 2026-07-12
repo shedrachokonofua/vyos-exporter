@@ -466,7 +466,10 @@ async fn run_collector(
     let jitter_ms = fastrand::u64(0..max_jitter.as_millis() as u64);
     tokio::time::sleep(Duration::from_millis(jitter_ms)).await;
 
-    let mut consecutive_failures = 0;
+    let mut consecutive_failures: i64 = 0;
+    // True once a collector has crossed the 3-failure blind-spot threshold; a
+    // subsequent success emits the paired resolved event (REQ §10.1).
+    let mut blind_spot_active = false;
 
     loop {
         if *shutdown_rx.borrow() {
@@ -496,6 +499,7 @@ async fn run_collector(
             .get_or_create(&crate::outputs::prometheus::CollectorLabels { collector: name })
             .observe(duration.as_secs_f64());
 
+        let mut last_error_class = ErrorClass::Internal;
         #[allow(clippy::collapsible_if)]
         match result {
             Ok(Ok(_report)) => {
@@ -515,9 +519,15 @@ async fn run_collector(
                     .get_or_create(&crate::outputs::prometheus::CollectorLabels { collector: name })
                     .set(0);
                 consecutive_failures = 0;
+                if blind_spot_active {
+                    blind_spot_active = false;
+                    emit_blind_spot_event(&ctx, name, "telemetry_blind_spot_resolved", "none", 0)
+                        .await;
+                }
             }
             Ok(Err(err)) => {
                 let class = err.class();
+                last_error_class = class;
                 let class_str = class.as_str();
                 warn!("Collector {name} failed: {err} (class: {class_str})");
 
@@ -555,6 +565,7 @@ async fn run_collector(
             }
             Err(_) => {
                 warn!("Collector {name} timed out after {timeout_dur:?}");
+                last_error_class = ErrorClass::Timeout;
 
                 ctx.self_metrics
                     .collector_runs
@@ -590,6 +601,21 @@ async fn run_collector(
             }
         }
 
+        // Blind-spot detection: crossing the 3-consecutive-failure threshold
+        // emits a started event once (REQ §10.1); the paired resolved event
+        // fires on the next success above.
+        if !blind_spot_active && consecutive_failures >= 3 {
+            blind_spot_active = true;
+            emit_blind_spot_event(
+                &ctx,
+                name,
+                "telemetry_blind_spot_started",
+                last_error_class.as_str(),
+                consecutive_failures,
+            )
+            .await;
+        }
+
         tokio::select! {
             _ = tokio::time::sleep(interval) => {},
             _ = shutdown_rx.changed() => {
@@ -599,6 +625,73 @@ async fn run_collector(
     }
 
     name
+}
+
+/// Emits a telemetry blind-spot event through the shared observation writer
+/// (skipped when observations are disabled). Written as a
+/// `source_type="vyos_exporter"` event keyed by the affected collector name.
+async fn emit_blind_spot_event(
+    ctx: &CollectorCtx,
+    collector: &'static str,
+    event: &'static str,
+    error_class: &str,
+    failures: i64,
+) {
+    let Some(obs) = &ctx.observations else {
+        return;
+    };
+    let now = ctx.clock.now();
+    let snapshot_id = ulid::Ulid::from_datetime(now.into());
+    let content_key = format!("{event}:{failures}");
+    let observation_id = crate::domain::identity::derive_observation_id(
+        &ctx.instance,
+        "vyos_exporter",
+        "event",
+        &snapshot_id.to_string(),
+        collector,
+        &content_key,
+    );
+    let mut attributes = serde_json::Map::new();
+    attributes.insert("collector".to_string(), serde_json::json!(collector));
+    attributes.insert("error_class".to_string(), serde_json::json!(error_class));
+    attributes.insert("failures".to_string(), serde_json::json!(failures));
+
+    let record = crate::domain::observation::ObservationRecord {
+        timestamp: now,
+        schema_version: 1,
+        observation_id,
+        snapshot_id: snapshot_id.to_string(),
+        source_instance: ctx.instance.clone(),
+        source_type: "vyos_exporter",
+        kind: "event",
+        event: Some(event),
+        ip_address: None,
+        mac_address: None,
+        hostname: None,
+        interface: None,
+        network_segment: None,
+        pool: None,
+        state: None,
+        valid_from: now,
+        valid_until: None,
+        confidence: "authoritative".to_string(),
+        attributes,
+    };
+
+    let meta = SnapshotMeta {
+        snapshot_id,
+        collector: "telemetry",
+        source_type: "vyos_exporter",
+        source_instance: ctx.instance.clone(),
+        started_at: now,
+        submitted: Arc::new(AtomicBool::new(false)),
+        status: SnapshotStatus::Complete,
+        error_class: None,
+    };
+    if let Err(e) = obs.write_snapshot(meta, vec![record], now).await {
+        error!("Failed to write blind-spot event for {collector}: {e}");
+        ctx.self_metrics.observation_write_failures.inc();
+    }
 }
 
 #[cfg(test)]
