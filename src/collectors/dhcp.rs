@@ -434,10 +434,29 @@ fn sanitize_hostname(raw: &str) -> Option<String> {
 }
 
 fn parse_dhcp_time(s: &str) -> Option<DateTime<Utc>> {
-    // VyOS dhcp.py emits "YYYY/MM/DD HH:MM:SS".
+    // Older VyOS releases emit "YYYY/MM/DD HH:MM:SS".
     NaiveDateTime::parse_from_str(s, "%Y/%m/%d %H:%M:%S")
         .ok()
         .map(|ndt| DateTime::<Utc>::from_naive_utc_and_offset(ndt, Utc))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum LeaseTime {
+    Text(String),
+    UnixSeconds(f64),
+}
+
+impl LeaseTime {
+    fn as_datetime(&self) -> Option<DateTime<Utc>> {
+        match self {
+            Self::Text(value) => parse_dhcp_time(value),
+            Self::UnixSeconds(value) if value.is_finite() => {
+                DateTime::<Utc>::from_timestamp(*value as i64, 0)
+            }
+            Self::UnixSeconds(_) => None,
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -445,18 +464,19 @@ struct RawPool {
     pool: String,
     #[serde(default)]
     size: u64,
-    #[serde(default)]
+    #[serde(default, alias = "leases")]
     active: u64,
     #[serde(default)]
     available: u64,
-    #[serde(default)]
+    #[serde(default, alias = "use_percentage")]
     utilization: f64,
 }
 
 #[derive(serde::Deserialize)]
 struct RawLease {
+    #[serde(alias = "ip")]
     ip_address: String,
-    #[serde(default)]
+    #[serde(default, alias = "mac")]
     mac_address: String,
     #[serde(default)]
     hostname: String,
@@ -464,10 +484,8 @@ struct RawLease {
     pool: String,
     #[serde(default)]
     state: String,
-    #[serde(default)]
-    start: String,
-    #[serde(default)]
-    end: String,
+    start: Option<LeaseTime>,
+    end: Option<LeaseTime>,
     #[serde(default)]
     origin: String,
 }
@@ -497,8 +515,8 @@ fn parse_leases(bytes: &[u8]) -> Result<Vec<Lease>, CollectorError> {
             Lease {
                 valid_mac,
                 hostname: sanitize_hostname(&l.hostname),
-                start: parse_dhcp_time(&l.start),
-                expiry: parse_dhcp_time(&l.end),
+                start: l.start.as_ref().and_then(LeaseTime::as_datetime),
+                expiry: l.end.as_ref().and_then(LeaseTime::as_datetime),
                 ip: l.ip_address,
                 mac: l.mac_address,
                 pool: l.pool,
@@ -1050,6 +1068,40 @@ mod tests {
         // 3 active leases (incl invalid-mac); valid-mac active = 2; hostnames:
         // laptop-1 has host, .101 empty, invalid-mac excluded from valid_mac.
         assert!(out.contains("vyos_dhcp_leases_with_valid_mac 2"));
+    }
+
+    #[test]
+    fn test_dhcp_live_field_and_epoch_shape_parse() {
+        let pools = br#"[{
+          "pool":"INFRA",
+          "size":253,
+          "leases":29,
+          "available":224,
+          "use_percentage":11.46
+        }]"#;
+        let leases = br#"[{
+          "ip":"192.0.2.10",
+          "state":"active",
+          "pool":"INFRA",
+          "end":1783961872.0,
+          "origin":"local",
+          "hostname":"router",
+          "mac":"02:00:00:00:00:01",
+          "start":1783875472.0,
+          "remaining":"14:49:35"
+        }]"#;
+
+        let pools = parse_pools(pools).unwrap();
+        let leases = parse_leases(leases).unwrap();
+
+        assert_eq!(pools.len(), 1);
+        assert_eq!(pools[0].active, 29);
+        assert!((pools[0].utilization - 0.1146).abs() < 1e-12);
+        assert_eq!(leases.len(), 1);
+        assert_eq!(leases[0].ip, "192.0.2.10");
+        assert_eq!(leases[0].mac, "02:00:00:00:00:01");
+        assert!(leases[0].start.is_some());
+        assert!(leases[0].expiry.is_some());
     }
 
     #[tokio::test]

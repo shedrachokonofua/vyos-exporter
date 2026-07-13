@@ -179,7 +179,7 @@ fn parse_u64_trimmed(bytes: &[u8]) -> Result<u64, CollectorError> {
 }
 
 /// One per-CPU conntrack statistics row (only fields we map are read).
-#[derive(serde::Deserialize)]
+#[derive(Default, serde::Deserialize)]
 struct StatRow {
     #[serde(default)]
     found: u64,
@@ -199,9 +199,51 @@ struct StatRow {
     clash_resolve: u64,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum RawStats {
+    Rows(Vec<StatRow>),
+    KeyValueRows(Vec<Vec<String>>),
+}
+
+fn parse_key_value_row(fields: &[String]) -> Result<StatRow, CollectorError> {
+    let mut row = StatRow::default();
+    for field in fields {
+        let Some((key, raw_value)) = field.split_once('=') else {
+            continue;
+        };
+        let target = match key {
+            "found" => Some(&mut row.found),
+            "invalid" => Some(&mut row.invalid),
+            "insert_failed" => Some(&mut row.insert_failed),
+            "drop" => Some(&mut row.drop),
+            "early_drop" => Some(&mut row.early_drop),
+            "error" => Some(&mut row.error),
+            "search_restart" => Some(&mut row.search_restart),
+            "clash_resolve" => Some(&mut row.clash_resolve),
+            _ => None,
+        };
+        if let Some(target) = target {
+            *target = raw_value.parse().map_err(|error| {
+                CollectorError::Parse(format!(
+                    "conntrack stats field {key} has invalid value {raw_value:?}: {error}"
+                ))
+            })?;
+        }
+    }
+    Ok(row)
+}
+
 fn parse_stats(bytes: &[u8], data: &mut ConntrackData) -> Result<(), CollectorError> {
-    let rows: Vec<StatRow> = serde_json::from_slice(bytes)
+    let raw: RawStats = serde_json::from_slice(bytes)
         .map_err(|e| CollectorError::Parse(format!("conntrack stats JSON: {e}")))?;
+    let rows = match raw {
+        RawStats::Rows(rows) => rows,
+        RawStats::KeyValueRows(rows) => rows
+            .iter()
+            .map(|row| parse_key_value_row(row))
+            .collect::<Result<Vec<_>, _>>()?,
+    };
 
     let mut found = 0u64;
     let mut insert_failed = 0u64;
@@ -374,6 +416,23 @@ mod tests {
         // errors present with reasons (invalid 20, search_restart 16, clash_resolve 3, error 1)
         assert!(after.contains("vyos_conntrack_errors_total{reason=\"invalid\"} 20"));
         assert!(after.contains("vyos_conntrack_errors_total{reason=\"search_restart\"} 16"));
+    }
+
+    #[test]
+    fn test_conntrack_live_key_value_shape_parse() {
+        let payload = br#"[
+          ["cpu=0","found=9","invalid=70","insert_failed=3","drop=1","early_drop=0","error=15","search_restart=2","clash_resolve=1","chaintoolong=0"],
+          ["cpu=1","found=11","invalid=30","insert_failed=2","drop=4","early_drop=1","error=5","search_restart=3","clash_resolve=0","chaintoolong=0"]
+        ]"#;
+        let mut data = ConntrackData::default();
+
+        parse_stats(payload, &mut data).unwrap();
+
+        assert_eq!(data.found, 20);
+        assert_eq!(data.insert_failed, 5);
+        assert_eq!(data.drops, vec![("drop", 5), ("early_drop", 1)]);
+        assert!(data.errors.contains(&("invalid", 100)));
+        assert!(data.errors.contains(&("search_restart", 5)));
     }
 
     #[tokio::test]
