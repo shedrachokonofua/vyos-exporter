@@ -173,11 +173,6 @@ async fn check_sources(
         ("ip_neigh", &operations::IP_NEIGH),
         ("ip_link", &operations::IP_LINK),
         ("ip_addr", &operations::IP_ADDR),
-        ("dhcp_leases_v4", &operations::DHCP_LEASES_V4),
-        ("dhcp_pools_v4", &operations::DHCP_POOLS_V4),
-        ("dhcp_static_v4", &operations::DHCP_STATIC_V4),
-        ("ntp_tracking", &operations::NTP_TRACKING),
-        ("ntp_sources", &operations::NTP_SOURCES),
         ("dns_forwarding_stats", &operations::DNS_FORWARDING_STATS),
     ];
 
@@ -211,6 +206,12 @@ async fn check_sources(
         ("kea_stats_v4", &operations::KEA_STATS_V4),
         ("nft_vyos_filter", &operations::NFT_VYOS_FILTER),
         ("nat_source_stats", &operations::NAT_SOURCE_STATS),
+        ("dhcp_leases_v4", &operations::DHCP_LEASES_V4),
+        ("dhcp_pools_v4", &operations::DHCP_POOLS_V4),
+        ("dhcp_static_v4", &operations::DHCP_STATIC_V4),
+        ("ntp_tracking", &operations::NTP_TRACKING),
+        ("ntp_sources", &operations::NTP_SOURCES),
+        ("conntrack_stats", &operations::CONNTRACK_STATS),
     ];
     for (name, op) in priv_probes {
         match runner.run(op, CHECK_TIMEOUT).await {
