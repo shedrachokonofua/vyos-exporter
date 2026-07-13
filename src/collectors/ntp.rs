@@ -210,26 +210,65 @@ impl PromCollector for NtpRender {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum NumberValue {
+    Number(f64),
+    Text(String),
+}
+
+impl NumberValue {
+    fn as_f64(&self) -> Option<f64> {
+        match self {
+            Self::Number(value) => Some(*value),
+            Self::Text(value) => value.parse().ok(),
+        }
+    }
+
+    fn as_i64(&self) -> Option<i64> {
+        match self {
+            Self::Number(value) => Some(*value as i64),
+            Self::Text(value) => value.parse().ok(),
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
 struct RawTracking {
-    stratum: Option<i64>,
+    stratum: Option<NumberValue>,
     leap_status: Option<String>,
-    system_time_offset: Option<f64>,
-    last_offset: Option<f64>,
-    rms_offset: Option<f64>,
-    root_delay: Option<f64>,
-    root_dispersion: Option<f64>,
-    frequency: Option<f64>,
-    skew: Option<f64>,
+    #[serde(alias = "system_time")]
+    system_time_offset: Option<NumberValue>,
+    last_offset: Option<NumberValue>,
+    rms_offset: Option<NumberValue>,
+    root_delay: Option<NumberValue>,
+    root_dispersion: Option<NumberValue>,
+    frequency: Option<NumberValue>,
+    skew: Option<NumberValue>,
 }
 
 #[derive(serde::Deserialize)]
 struct RawSource {
     #[serde(default)]
     state: String,
+    reach: Option<NumberValue>,
+    last_rx: Option<NumberValue>,
+}
+
+#[derive(serde::Deserialize)]
+struct RawSourceColumns {
     #[serde(default)]
-    reach: u64,
+    s: Vec<String>,
     #[serde(default)]
-    last_rx: i64,
+    reach: Vec<String>,
+    #[serde(default)]
+    last_rx: Vec<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum RawSources {
+    Rows(Vec<RawSource>),
+    Columns(RawSourceColumns),
 }
 
 fn parse_tracking(bytes: &[u8], data: &mut NtpData) -> Result<(), CollectorError> {
@@ -238,27 +277,62 @@ fn parse_tracking(bytes: &[u8], data: &mut NtpData) -> Result<(), CollectorError
     // Synchronized iff leap status is not the chrony "Not synchronised" state.
     let leap = t.leap_status.unwrap_or_default();
     data.synchronized = !leap.eq_ignore_ascii_case("Not synchronised") && !leap.is_empty();
-    data.stratum = t.stratum;
-    data.system_offset = t.system_time_offset;
-    data.last_offset = t.last_offset;
-    data.rms_offset = t.rms_offset;
-    data.root_delay = t.root_delay;
-    data.root_dispersion = t.root_dispersion;
-    data.frequency_ppm = t.frequency;
-    data.skew_ppm = t.skew;
+    data.stratum = t.stratum.as_ref().and_then(NumberValue::as_i64);
+    data.system_offset = t.system_time_offset.as_ref().and_then(NumberValue::as_f64);
+    data.last_offset = t.last_offset.as_ref().and_then(NumberValue::as_f64);
+    data.rms_offset = t.rms_offset.as_ref().and_then(NumberValue::as_f64);
+    data.root_delay = t.root_delay.as_ref().and_then(NumberValue::as_f64);
+    data.root_dispersion = t.root_dispersion.as_ref().and_then(NumberValue::as_f64);
+    data.frequency_ppm = t.frequency.as_ref().and_then(NumberValue::as_f64);
+    data.skew_ppm = t.skew.as_ref().and_then(NumberValue::as_f64);
     Ok(())
 }
 
 fn parse_sources(bytes: &[u8], data: &mut NtpData) -> Result<(), CollectorError> {
-    let rows: Vec<RawSource> = serde_json::from_slice(bytes)
+    let raw: RawSources = serde_json::from_slice(bytes)
         .map_err(|e| CollectorError::Parse(format!("ntp sources JSON: {e}")))?;
-    for (slot, row) in rows.into_iter().enumerate() {
-        data.sources.push(Source {
-            slot,
-            selected: row.state == "*",
-            reachable: row.reach != 0,
-            last_rx_seconds: row.last_rx,
-        });
+    match raw {
+        RawSources::Rows(rows) => {
+            for (slot, row) in rows.into_iter().enumerate() {
+                data.sources.push(Source {
+                    slot,
+                    selected: row.state == "*",
+                    reachable: row
+                        .reach
+                        .as_ref()
+                        .and_then(NumberValue::as_i64)
+                        .is_some_and(|value| value != 0),
+                    last_rx_seconds: row
+                        .last_rx
+                        .as_ref()
+                        .and_then(NumberValue::as_i64)
+                        .unwrap_or(-1),
+                });
+            }
+        }
+        RawSources::Columns(columns) => {
+            let len = columns
+                .s
+                .len()
+                .max(columns.reach.len())
+                .max(columns.last_rx.len());
+            for slot in 0..len {
+                data.sources.push(Source {
+                    slot,
+                    selected: columns.s.get(slot).is_some_and(|state| state == "*"),
+                    reachable: columns
+                        .reach
+                        .get(slot)
+                        .and_then(|value| value.parse::<u64>().ok())
+                        .is_some_and(|value| value != 0),
+                    last_rx_seconds: columns
+                        .last_rx
+                        .get(slot)
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(-1),
+                });
+            }
+        }
     }
     Ok(())
 }
@@ -476,6 +550,43 @@ mod tests {
         assert!(out.contains("vyos_ntp_source_reachable{source_slot=\"0\",selected=\"true\"} 1"));
         // slot 2 has reach 0 -> not reachable
         assert!(out.contains("vyos_ntp_source_reachable{source_slot=\"2\",selected=\"false\"} 0"));
+    }
+
+    #[test]
+    fn test_ntp_live_column_shape_parse() {
+        let tracking = br#"{
+          "stratum":"3",
+          "system_time":"0.000084307",
+          "last_offset":"-0.000028270",
+          "rms_offset":"0.000137313",
+          "frequency":"-67.946",
+          "skew":"0.051",
+          "root_delay":"0.027988996",
+          "root_dispersion":"0.028326174",
+          "leap_status":"Normal"
+        }"#;
+        let sources = br#"{
+          "m":["^","^","^"],
+          "s":["*","+","-"],
+          "name_ip_address":["192.0.2.1","192.0.2.2","192.0.2.3"],
+          "stratum":["2","3","2"],
+          "poll":["10","10","10"],
+          "reach":["377","377","0"],
+          "last_rx":["935","838","729"]
+        }"#;
+        let mut data = NtpData::default();
+
+        parse_tracking(tracking, &mut data).unwrap();
+        parse_sources(sources, &mut data).unwrap();
+
+        assert!(data.synchronized);
+        assert_eq!(data.stratum, Some(3));
+        assert_eq!(data.system_offset, Some(0.000084307));
+        assert_eq!(data.sources.len(), 3);
+        assert!(data.sources[0].selected);
+        assert!(data.sources[0].reachable);
+        assert!(!data.sources[2].reachable);
+        assert_eq!(data.sources[2].last_rx_seconds, 729);
     }
 
     #[tokio::test]

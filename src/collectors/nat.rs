@@ -122,13 +122,55 @@ impl PromCollector for NatRender {
 }
 
 /// One NAT rule row from the VyOS `nat.py show_statistics --raw` JSON.
+///
+/// VyOS releases have emitted both a flat statistics row and an nftables JSON
+/// rule wrapper. Keep both wire shapes supported: router upgrades must not
+/// silently blind the collector.
 #[derive(serde::Deserialize)]
-struct RawRule {
-    rule: String,
+#[serde(untagged)]
+enum RawRule {
+    Flat {
+        rule: String,
+        #[serde(default)]
+        packets: u64,
+        #[serde(default)]
+        bytes: u64,
+    },
+    Nft {
+        rule: NftRule,
+    },
+}
+
+#[derive(serde::Deserialize)]
+struct NftRule {
     #[serde(default)]
+    comment: Option<String>,
+    handle: u64,
+    #[serde(default)]
+    expr: Vec<NftExpression>,
+}
+
+#[derive(serde::Deserialize)]
+struct NftExpression {
+    #[serde(default)]
+    counter: Option<NftCounter>,
+}
+
+#[derive(serde::Deserialize)]
+struct NftCounter {
     packets: u64,
-    #[serde(default)]
     bytes: u64,
+}
+
+fn rule_number(comment: Option<String>, handle: u64) -> String {
+    comment
+        .and_then(|value| {
+            value
+                .strip_prefix("SRC-NAT-")
+                .or_else(|| value.strip_prefix("DST-NAT-"))
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| handle.to_string())
 }
 
 fn parse_rules(
@@ -139,11 +181,25 @@ fn parse_rules(
     let rows: Vec<RawRule> = serde_json::from_slice(bytes)
         .map_err(|e| CollectorError::Parse(format!("nat {kind} stats JSON: {e}")))?;
     for row in rows {
+        let (rule, packets, bytes) = match row {
+            RawRule::Flat {
+                rule,
+                packets,
+                bytes,
+            } => (rule, packets, bytes),
+            RawRule::Nft { rule } => {
+                let counter = rule.expr.into_iter().find_map(|expr| expr.counter);
+                let (packets, bytes) = counter
+                    .map(|value| (value.packets, value.bytes))
+                    .unwrap_or_default();
+                (rule_number(rule.comment, rule.handle), packets, bytes)
+            }
+        };
         out.push(NatRule {
             kind,
-            rule: row.rule,
-            packets: row.packets,
-            bytes: row.bytes,
+            rule,
+            packets,
+            bytes,
         });
     }
     Ok(())
@@ -294,6 +350,31 @@ mod tests {
         assert!(out.contains("vyos_nat_rule_packets_total{type=\"source\",rule=\"100\"} 15234"));
         assert!(out.contains("vyos_nat_rule_bytes_total{type=\"source\",rule=\"110\"} 71360"));
         assert!(out.contains("vyos_nat_rule_packets_total{type=\"destination\",rule=\"10\"} 4501"));
+    }
+
+    #[test]
+    fn test_nat_live_nft_shape_parse() {
+        let payload = br#"[
+          {"rule":{
+            "family":"ip",
+            "table":"vyos_nat",
+            "chain":"POSTROUTING",
+            "handle":7,
+            "comment":"SRC-NAT-100",
+            "expr":[
+              {"match":{"op":"==","left":{"meta":{"key":"oifname"}},"right":"pppoe0"}},
+              {"counter":{"packets":13703020,"bytes":2181569248}},
+              {"masquerade":null}
+            ]
+          }}
+        ]"#;
+        let mut rules = Vec::new();
+        parse_rules(payload, "source", &mut rules).unwrap();
+
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].rule, "100");
+        assert_eq!(rules[0].packets, 13_703_020);
+        assert_eq!(rules[0].bytes, 2_181_569_248);
     }
 
     #[tokio::test]

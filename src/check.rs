@@ -173,7 +173,6 @@ async fn check_sources(
         ("ip_neigh", &operations::IP_NEIGH),
         ("ip_link", &operations::IP_LINK),
         ("ip_addr", &operations::IP_ADDR),
-        ("dns_forwarding_stats", &operations::DNS_FORWARDING_STATS),
     ];
 
     for (name, op) in probes {
@@ -212,6 +211,7 @@ async fn check_sources(
         ("ntp_tracking", &operations::NTP_TRACKING),
         ("ntp_sources", &operations::NTP_SOURCES),
         ("conntrack_stats", &operations::CONNTRACK_STATS),
+        ("dns_forwarding_stats", &operations::DNS_FORWARDING_STATS),
     ];
     for (name, op) in priv_probes {
         match runner.run(op, CHECK_TIMEOUT).await {

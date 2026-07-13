@@ -395,7 +395,7 @@ pub static DNS_FORWARDING_STATS: Operation = Operation {
             "show_forwarding_statistics",
             "--raw",
         ],
-        privileged: false,
+        privileged: true,
     },
     max_output_bytes: 1024 * 1024,
     parser_version: 1,

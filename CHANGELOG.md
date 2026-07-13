@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-07-12
+
+### Fixed
+
+- Run VyOS `op_mode` sources that require root through `sudo -n`:
+  conntrack statistics, NTP tracking/sources, DHCP leases/pools/static mappings,
+  and DNS forwarding statistics. The preflight access-probes these operations
+  as privileged.
+- Accept the live VyOS NAT nftables wrapper and NTP string/columnar JSON wire
+  shapes while retaining compatibility with the original flat/row shapes.
+
+## [0.1.0] - 2026-07-12
+
 ### Added
 
 - **Core runtime**: process lock, startup gates, graceful shutdown, 2-worker
@@ -47,10 +60,3 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   counter; firewall/NAT missing-table graceful `Exit` handling; removed no-op
   `zone_matrix`; uniform millisecond timestamp precision; populated
   `observation_file_bytes`; file-op timeouts; WAN-facing listener rejection.
-- Privileged execution for VyOS `op_mode` source ops that require root on the
-  target build: `conntrack_stats`, `ntp_tracking`, `ntp_sources`,
-  `dhcp_leases_v4`, `dhcp_pools_v4`, `dhcp_static_v4` now run via `sudo -n`
-  (previously unprivileged, which exited 1 every cycle and blinded the
-  conntrack/ntp/dhcp collectors). Requires matching NOPASSWD sudoers rules
-  (Aether-side). The `check` preflight now access-probes these as privileged
-  ops (permission → skip, not fail).
