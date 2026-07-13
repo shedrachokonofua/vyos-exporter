@@ -127,42 +127,108 @@ impl PromCollector for DnsRender {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum CounterValue {
+    Number(u64),
+    Text(String),
+}
+
+impl CounterValue {
+    fn as_u64(&self) -> Option<u64> {
+        match self {
+            Self::Number(value) => Some(*value),
+            Self::Text(value) => value.parse().ok(),
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum CacheSize {
+    EntryLimit(u64),
+    Bytes(String),
+}
+
+impl CacheSize {
+    fn entry_limit(&self) -> Option<u64> {
+        match self {
+            Self::EntryLimit(value) => Some(*value),
+            Self::Bytes(_) => None,
+        }
+    }
+
+    fn bytes(&self) -> Option<u64> {
+        let Self::Bytes(value) = self else {
+            return None;
+        };
+        let mut parts = value.split_whitespace();
+        let amount = parts.next()?.parse::<f64>().ok()?;
+        let multiplier = match parts.next()?.to_ascii_lowercase().as_str() {
+            "bytes" | "byte" | "b" => 1.0,
+            "kbytes" | "kbyte" | "kb" | "kib" => 1024.0,
+            "mbytes" | "mbyte" | "mb" | "mib" => 1024.0 * 1024.0,
+            "gbytes" | "gbyte" | "gb" | "gib" => 1024.0 * 1024.0 * 1024.0,
+            _ => return None,
+        };
+        Some((amount * multiplier).round() as u64)
+    }
+}
+
 /// Query-outcome fields from the source (only present ones are mapped).
 #[derive(serde::Deserialize)]
 struct RawQueries {
-    answered: Option<u64>,
-    servfail: Option<u64>,
-    timeout: Option<u64>,
+    answered: Option<CounterValue>,
+    servfail: Option<CounterValue>,
+    timeout: Option<CounterValue>,
 }
 
-/// The DNS forwarding stats document.
+/// The DNS forwarding stats document. PowerDNS Recursor emits top-level
+/// string counters; older VyOS fixtures expose numeric cache fields and a
+/// nested query object. Support both shapes.
 #[derive(serde::Deserialize)]
 struct RawStats {
-    cache_entries: Option<u64>,
-    cache_size: Option<u64>,
-    cache_bytes: Option<u64>,
+    cache_entries: Option<CounterValue>,
+    cache_size: Option<CacheSize>,
+    cache_bytes: Option<CounterValue>,
+    max_cache_entries: Option<CounterValue>,
     queries: Option<RawQueries>,
+    noerror_answers: Option<CounterValue>,
+    servfail_answers: Option<CounterValue>,
+    outgoing_timeouts: Option<CounterValue>,
+}
+
+fn push_query(data: &mut DnsData, outcome: &'static str, value: Option<&CounterValue>) {
+    if let Some(value) = value.and_then(CounterValue::as_u64) {
+        data.queries.push((outcome, value));
+    }
 }
 
 fn parse_stats(bytes: &[u8]) -> Result<DnsData, CollectorError> {
     let raw: RawStats = serde_json::from_slice(bytes)
         .map_err(|e| CollectorError::Parse(format!("dns forwarding stats JSON: {e}")))?;
     let mut data = DnsData {
-        cache_entries: raw.cache_entries,
-        cache_limit: raw.cache_size,
-        cache_bytes: raw.cache_bytes,
+        cache_entries: raw.cache_entries.as_ref().and_then(CounterValue::as_u64),
+        cache_limit: raw
+            .max_cache_entries
+            .as_ref()
+            .and_then(CounterValue::as_u64)
+            .or_else(|| raw.cache_size.as_ref().and_then(CacheSize::entry_limit)),
+        cache_bytes: raw
+            .cache_bytes
+            .as_ref()
+            .and_then(CounterValue::as_u64)
+            .or_else(|| raw.cache_size.as_ref().and_then(CacheSize::bytes)),
         queries: Vec::new(),
     };
-    if let Some(q) = raw.queries {
-        if let Some(v) = q.answered {
-            data.queries.push(("answered", v));
-        }
-        if let Some(v) = q.servfail {
-            data.queries.push(("servfail", v));
-        }
-        if let Some(v) = q.timeout {
-            data.queries.push(("timeout", v));
-        }
+    if let Some(queries) = raw.queries.as_ref() {
+        push_query(&mut data, "answered", queries.answered.as_ref());
+        push_query(&mut data, "servfail", queries.servfail.as_ref());
+        push_query(&mut data, "timeout", queries.timeout.as_ref());
+    } else {
+        push_query(&mut data, "answered", raw.noerror_answers.as_ref());
+        push_query(&mut data, "servfail", raw.servfail_answers.as_ref());
+        push_query(&mut data, "timeout", raw.outgoing_timeouts.as_ref());
     }
     Ok(data)
 }
@@ -279,6 +345,32 @@ mod tests {
         assert!(out.contains("vyos_dns_queries_total{outcome=\"servfail\"} 142"));
         // timeout absent from fixture -> not rendered
         assert!(!out.contains("outcome=\"timeout\""));
+    }
+
+    #[test]
+    fn test_dns_live_powerdns_shape_parse() {
+        let payload = br#"{
+          "cache_entries":"318",
+          "max_cache_entries":"50000",
+          "cache_size":"94.10 kbytes",
+          "noerror_answers":"10911555",
+          "servfail_answers":"623",
+          "outgoing_timeouts":"192"
+        }"#;
+
+        let data = parse_stats(payload).unwrap();
+
+        assert_eq!(data.cache_entries, Some(318));
+        assert_eq!(data.cache_limit, Some(50_000));
+        assert_eq!(data.cache_bytes, Some(96_358));
+        assert_eq!(
+            data.queries,
+            vec![
+                ("answered", 10_911_555),
+                ("servfail", 623),
+                ("timeout", 192)
+            ]
+        );
     }
 
     #[tokio::test]
