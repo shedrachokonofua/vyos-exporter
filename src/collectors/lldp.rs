@@ -410,7 +410,7 @@ mod tests {
 
     fn meta() -> SnapshotMeta {
         SnapshotMeta {
-            snapshot_id: Ulid::new(),
+            snapshot_id: Ulid::generate(),
             collector: "lldp",
             source_type: SOURCE_TYPE,
             source_instance: Arc::from("test-gw"),

@@ -2,9 +2,11 @@
   description = "vyos-exporter — Prometheus exporter and NDJSON observation pipeline for VyOS routers";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  inputs.rust-overlay.url = "github:oxalica/rust-overlay";
+  inputs.rust-overlay.inputs.nixpkgs.follows = "nixpkgs";
 
   outputs =
-    { self, nixpkgs }:
+    { self, nixpkgs, rust-overlay }:
     let
       systems = [
         "x86_64-linux"
@@ -18,12 +20,14 @@
       packages = forAllSystems (
         system:
         let
-          pkgs = import nixpkgs { inherit system; };
+          pkgs = import nixpkgs { inherit system; overlays = [ rust-overlay.overlays.default ]; };
+          rust = pkgs.rust-bin.stable."1.100.1".default;
+          rustPlatform = pkgs.makeRustPlatform { cargo = rust; rustc = rust; };
           cargoToml = builtins.fromTOML (builtins.readFile ./Cargo.toml);
         in
         rec {
           default = vyos-exporter;
-          vyos-exporter = pkgs.rustPlatform.buildRustPackage {
+          vyos-exporter = rustPlatform.buildRustPackage {
             pname = "vyos-exporter";
             version = cargoToml.package.version;
 
@@ -47,17 +51,15 @@
       devShells = forAllSystems (
         system:
         let
-          pkgs = import nixpkgs { inherit system; };
+          pkgs = import nixpkgs { inherit system; overlays = [ rust-overlay.overlays.default ]; };
+          rust = pkgs.rust-bin.stable."1.100.1".default;
         in
         {
           default = pkgs.mkShell {
             name = "vyos-exporter";
 
             packages = with pkgs; [
-              rustc
-              cargo
-              clippy
-              rustfmt
+              rust
               rust-analyzer
               cargo-deny
               curl

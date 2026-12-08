@@ -315,7 +315,7 @@ mod tests {
 
     fn meta() -> SnapshotMeta {
         SnapshotMeta {
-            snapshot_id: Ulid::new(),
+            snapshot_id: Ulid::generate(),
             collector: "dns",
             source_type: "",
             source_instance: Arc::from("test-gw"),

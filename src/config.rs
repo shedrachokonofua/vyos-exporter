@@ -101,7 +101,7 @@ impl Config {
 pub struct ServerConfig {
     #[serde(default = "default_listen")]
     pub listen: SocketAddr,
-    #[serde(default = "default_shutdown_timeout", with = "humantime_serde")]
+    #[serde(default = "default_shutdown_timeout", with = "awhile::serde")]
     pub shutdown_timeout: Duration,
 }
 
@@ -126,7 +126,7 @@ fn default_shutdown_timeout() -> Duration {
 #[serde(deny_unknown_fields)]
 pub struct RouterConfig {
     pub instance: String,
-    #[serde(default = "default_command_timeout", with = "humantime_serde")]
+    #[serde(default = "default_command_timeout", with = "awhile::serde")]
     pub command_timeout: Duration,
     #[serde(default = "default_max_concurrent_operations")]
     pub max_concurrent_operations: usize,
@@ -173,9 +173,9 @@ pub struct ObservationsConfig {
     pub sealed_suffix: String,
     #[serde(default = "default_max_records_per_file")]
     pub max_records_per_file: usize,
-    #[serde(default = "default_max_open_duration", with = "humantime_serde")]
+    #[serde(default = "default_max_open_duration", with = "awhile::serde")]
     pub max_open_duration: Duration,
-    #[serde(default = "default_emergency_max_age", with = "humantime_serde")]
+    #[serde(default = "default_emergency_max_age", with = "awhile::serde")]
     pub emergency_max_age: Duration,
     #[serde(default = "default_emergency_max_bytes")]
     pub emergency_max_bytes: u64,
@@ -260,9 +260,9 @@ pub struct CollectorsConfig {
 pub struct DhcpCollectorConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(default = "default_dhcp_interval", with = "humantime_serde")]
+    #[serde(default = "default_dhcp_interval", with = "awhile::serde")]
     pub interval: Duration,
-    #[serde(default, with = "humantime_serde")]
+    #[serde(default, with = "awhile::serde")]
     pub timeout: Duration,
 }
 
@@ -285,9 +285,9 @@ fn default_dhcp_interval() -> Duration {
 pub struct NeighborsCollectorConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(default = "default_neighbors_interval", with = "humantime_serde")]
+    #[serde(default = "default_neighbors_interval", with = "awhile::serde")]
     pub interval: Duration,
-    #[serde(default, with = "humantime_serde")]
+    #[serde(default, with = "awhile::serde")]
     pub timeout: Duration,
 }
 
@@ -310,9 +310,9 @@ fn default_neighbors_interval() -> Duration {
 pub struct FirewallCollectorConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(default = "default_firewall_interval", with = "humantime_serde")]
+    #[serde(default = "default_firewall_interval", with = "awhile::serde")]
     pub interval: Duration,
-    #[serde(default, with = "humantime_serde")]
+    #[serde(default, with = "awhile::serde")]
     pub timeout: Duration,
 }
 
@@ -335,9 +335,9 @@ fn default_firewall_interval() -> Duration {
 pub struct NatCollectorConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(default = "default_nat_interval", with = "humantime_serde")]
+    #[serde(default = "default_nat_interval", with = "awhile::serde")]
     pub interval: Duration,
-    #[serde(default, with = "humantime_serde")]
+    #[serde(default, with = "awhile::serde")]
     pub timeout: Duration,
 }
 
@@ -360,9 +360,9 @@ fn default_nat_interval() -> Duration {
 pub struct ConntrackCollectorConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(default = "default_conntrack_interval", with = "humantime_serde")]
+    #[serde(default = "default_conntrack_interval", with = "awhile::serde")]
     pub interval: Duration,
-    #[serde(default, with = "humantime_serde")]
+    #[serde(default, with = "awhile::serde")]
     pub timeout: Duration,
 }
 
@@ -385,9 +385,9 @@ fn default_conntrack_interval() -> Duration {
 pub struct ConnectivityCollectorConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(default = "default_connectivity_interval", with = "humantime_serde")]
+    #[serde(default = "default_connectivity_interval", with = "awhile::serde")]
     pub interval: Duration,
-    #[serde(default, with = "humantime_serde")]
+    #[serde(default, with = "awhile::serde")]
     pub timeout: Duration,
     pub wan_interfaces: Vec<String>,
 }
@@ -412,9 +412,9 @@ fn default_connectivity_interval() -> Duration {
 pub struct ServicesCollectorConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(default = "default_services_interval", with = "humantime_serde")]
+    #[serde(default = "default_services_interval", with = "awhile::serde")]
     pub interval: Duration,
-    #[serde(default, with = "humantime_serde")]
+    #[serde(default, with = "awhile::serde")]
     pub timeout: Duration,
     pub services: Vec<String>,
     #[serde(default)]
@@ -442,9 +442,9 @@ fn default_services_interval() -> Duration {
 pub struct TimeCollectorConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(default = "default_time_interval", with = "humantime_serde")]
+    #[serde(default = "default_time_interval", with = "awhile::serde")]
     pub interval: Duration,
-    #[serde(default, with = "humantime_serde")]
+    #[serde(default, with = "awhile::serde")]
     pub timeout: Duration,
 }
 
@@ -467,9 +467,9 @@ fn default_time_interval() -> Duration {
 pub struct SystemCollectorConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(default = "default_system_interval", with = "humantime_serde")]
+    #[serde(default = "default_system_interval", with = "awhile::serde")]
     pub interval: Duration,
-    #[serde(default, with = "humantime_serde")]
+    #[serde(default, with = "awhile::serde")]
     pub timeout: Duration,
     #[serde(default = "default_persistent_filesystems")]
     pub persistent_filesystems: Vec<String>,
@@ -499,9 +499,9 @@ fn default_persistent_filesystems() -> Vec<String> {
 pub struct DnsCollectorConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(default = "default_dns_interval", with = "humantime_serde")]
+    #[serde(default = "default_dns_interval", with = "awhile::serde")]
     pub interval: Duration,
-    #[serde(default, with = "humantime_serde")]
+    #[serde(default, with = "awhile::serde")]
     pub timeout: Duration,
 }
 
@@ -524,9 +524,9 @@ fn default_dns_interval() -> Duration {
 pub struct SuricataCollectorConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(default = "default_suricata_interval", with = "humantime_serde")]
+    #[serde(default = "default_suricata_interval", with = "awhile::serde")]
     pub interval: Duration,
-    #[serde(default, with = "humantime_serde")]
+    #[serde(default, with = "awhile::serde")]
     pub timeout: Duration,
     pub interface: String,
 }
@@ -551,9 +551,9 @@ fn default_suricata_interval() -> Duration {
 pub struct RouterInfoCollectorConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(default = "default_router_info_interval", with = "humantime_serde")]
+    #[serde(default = "default_router_info_interval", with = "awhile::serde")]
     pub interval: Duration,
-    #[serde(default, with = "humantime_serde")]
+    #[serde(default, with = "awhile::serde")]
     pub timeout: Duration,
 }
 
@@ -576,9 +576,9 @@ fn default_router_info_interval() -> Duration {
 pub struct LldpCollectorConfig {
     #[serde(default)]
     pub enabled: bool,
-    #[serde(default = "default_lldp_interval", with = "humantime_serde")]
+    #[serde(default = "default_lldp_interval", with = "awhile::serde")]
     pub interval: Duration,
-    #[serde(default, with = "humantime_serde")]
+    #[serde(default, with = "awhile::serde")]
     pub timeout: Duration,
 }
 
@@ -879,6 +879,25 @@ wan_interfaces = ["eth0"]
 [collectors.suricata]
 interface = "eth0"
 "#;
+
+    #[test]
+    fn durations_preserve_human_time_grammar() {
+        for (text, expected) in [
+            ("0", Duration::ZERO),
+            ("1h 30m", Duration::from_secs(5_400)),
+            ("1 000ms", Duration::from_secs(1)),
+            ("2weeks", Duration::from_secs(1_209_600)),
+            ("0.5d", Duration::from_secs(43_200)),
+        ] {
+            let raw = format!("{VALID_CONFIG}\n[server]\nshutdown_timeout = \"{text}\"\n");
+            let config: Config = toml::from_str(&raw).unwrap();
+            assert_eq!(config.server.shutdown_timeout, expected, "{text}");
+        }
+        for text in ["-1s", "0.0001h", "18446744073709551616s"] {
+            let raw = format!("{VALID_CONFIG}\n[server]\nshutdown_timeout = \"{text}\"\n");
+            assert!(toml::from_str::<Config>(&raw).is_err(), "{text}");
+        }
+    }
 
     #[test]
     fn test_valid_minimal_config() {

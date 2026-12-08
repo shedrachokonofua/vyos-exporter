@@ -308,13 +308,10 @@ impl Runtime {
         drop(collector_ctx);
 
         // Gate 8: Set ready flag, sd_notify(READY=1) + STATUS=running
-        let _ = sd_notify::notify(
-            false,
-            &[
-                sd_notify::NotifyState::Ready,
-                sd_notify::NotifyState::Status("running"),
-            ],
-        );
+        let _ = sd_notify::notify(&[
+            sd_notify::NotifyState::Ready,
+            sd_notify::NotifyState::Status("running"),
+        ]);
 
         let shutdown_timeout = config.server.shutdown_timeout;
         let supervisor_shutdown_tx = shutdown_tx.clone();
@@ -412,7 +409,7 @@ impl Runtime {
                         }
                     } => {
                         if liveness {
-                            let _ = sd_notify::notify(false, &[sd_notify::NotifyState::Watchdog]);
+                            let _ = sd_notify::notify(&[sd_notify::NotifyState::Watchdog]);
                         } else {
                             error!("Liveness check failed (collectors or writer actor died). Skipping watchdog heartbeat to trigger restart.");
                         }
@@ -421,7 +418,7 @@ impl Runtime {
             }
 
             info!("Graceful shutdown initiated. Stopping all collector tasks...");
-            let _ = sd_notify::notify(false, &[sd_notify::NotifyState::Stopping]);
+            let _ = sd_notify::notify(&[sd_notify::NotifyState::Stopping]);
 
             ready.store(false, Ordering::Relaxed);
 

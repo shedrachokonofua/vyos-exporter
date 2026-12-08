@@ -1006,13 +1006,32 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize};
     use ulid::Ulid;
 
+    #[test]
+    fn dhcp_time_retains_leap_seconds_and_unix_seconds() {
+        let leap = parse_dhcp_time("2016/12/31 23:59:60").unwrap();
+        assert_eq!(leap.to_rfc3339(), "2016-12-31T23:59:60+00:00");
+        assert_eq!(
+            LeaseTime::UnixSeconds(1_483_228_800.75)
+                .as_datetime()
+                .unwrap()
+                .timestamp(),
+            1_483_228_800
+        );
+        assert!(
+            LeaseTime::UnixSeconds(f64::INFINITY)
+                .as_datetime()
+                .is_none()
+        );
+        assert!(parse_dhcp_time("2024/02/30 00:00:00").is_none());
+    }
+
     fn fixtures_dir() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
     }
 
     fn meta() -> SnapshotMeta {
         SnapshotMeta {
-            snapshot_id: Ulid::new(),
+            snapshot_id: Ulid::generate(),
             collector: "dhcp",
             source_type: SOURCE_TYPE,
             source_instance: Arc::from("test-gw"),
