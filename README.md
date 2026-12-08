@@ -82,53 +82,29 @@ for types, labels, source operations and absence semantics. Counters below use
 their rendered `_total` names; histograms also render bucket, sum and count
 series. Labels exclude free-form descriptions and client identity.
 
-| Router subsystem | Prometheus measurements | NDJSON data |
-| --- | --- | --- |
-| DHCP and neighbors | Pool utilization, lease and neighbor counts | Lease and neighbor snapshots with changes |
-| Interfaces and routing | Link state, traffic, errors, default-route presence | WAN address changes |
-| Firewall, NAT and conntrack | Per-rule traffic, drops, connection-table pressure | Firewall policy revision changes; no per-connection records |
-| Services, Suricata and router configuration | Service state, IDS counters, version and boot time | Service, ruleset and configuration changes |
-| DNS, NTP and host resources | DNS cache, clock offset, memory, load and filesystem use | NTP synchronization changes |
-| LLDP (opt-in) | Neighbor count | Link topology and neighbor changes |
-
-<details>
-<summary>Full metric catalog by collector</summary>
-
-**DHCP:** `vyos_dhcp_pool_addresses`, `vyos_dhcp_pool_utilization_ratio`,
-`vyos_dhcp_leases`, `vyos_dhcp_packets_total`, `vyos_dhcp_receive_drops_total`,
-`vyos_dhcp_parse_failures_total`, `vyos_dhcp_allocation_failures_total`,
-`vyos_dhcp_reservation_conflicts_total`, `vyos_dhcp_declined_addresses`,
-`vyos_dhcp_lease_reuses_total`, `vyos_dhcp_leases_reclaimed_total`,
-`vyos_dhcp_identity_coverage_ratio`, `vyos_dhcp_leases_with_hostname`,
-`vyos_dhcp_leases_without_hostname`, `vyos_dhcp_leases_with_valid_mac`.
-
-**Neighbors:** `vyos_neighbor_entries`.
-
-**Firewall:** `vyos_firewall_rule_packets_total`, `vyos_firewall_rule_bytes_total`, `vyos_firewall_drops_total`.
-
-**NAT:** `vyos_nat_rule_packets_total`, `vyos_nat_rule_bytes_total`.
-
-**Conntrack:** `vyos_conntrack_entries`, `vyos_conntrack_limit`, `vyos_conntrack_utilization_ratio`, `vyos_conntrack_insert_failed_total`, `vyos_conntrack_found_total`, `vyos_conntrack_drops_total`, `vyos_conntrack_errors_total`.
-
-**Connectivity:** `vyos_interface_up`, `vyos_interface_admin_up`, `vyos_interface_carrier_changes_total`, `vyos_interface_packets_total`, `vyos_interface_bytes_total`, `vyos_interface_errors_total`, `vyos_interface_drops_total`, `vyos_default_route_present`, `vyos_route_entries`, `vyos_kernel_network_events_total`.
-
-**Services:** `vyos_service_up`, `vyos_service_failed`, `vyos_service_restarts_total`, `vyos_service_active_enter_monotonic_seconds`, `vyos_service_expected`.
-
-**Suricata:** `vyos_suricata_capture_packets_total`, `vyos_suricata_capture_drops_total`, `vyos_suricata_decoder_packets_total`, `vyos_suricata_decoder_invalid_total`, `vyos_suricata_uptime_seconds`, `vyos_suricata_rules_loaded`, `vyos_suricata_rules_failed`, `vyos_suricata_alerts_total`, `vyos_suricata_alert_queue_overflow_total`, `vyos_suricata_alerts_suppressed_total`, `vyos_suricata_flow_memuse_bytes`, `vyos_suricata_flow_memcap_events_total`, `vyos_suricata_emergency_mode_entered_total`, `vyos_suricata_eve_last_write_timestamp_seconds`, `vyos_suricata_rule_update_timestamp_seconds`, `vyos_suricata_iface_packets_total`, `vyos_suricata_iface_drops_total`, `vyos_suricata_iface_invalid_checksums_total`.
-
-**Router info:** `vyos_system_info`, `vyos_system_boot_time_seconds`, `vyos_config_revision_info`.
-
-**DNS:** `vyos_dns_cache_entries`, `vyos_dns_cache_limit`, `vyos_dns_cache_bytes`, `vyos_dns_queries_total`.
-
-**NTP** (collector `time`): `vyos_ntp_synchronized`, `vyos_ntp_stratum`, `vyos_ntp_system_offset_seconds`, `vyos_ntp_last_offset_seconds`, `vyos_ntp_rms_offset_seconds`, `vyos_ntp_root_delay_seconds`, `vyos_ntp_root_dispersion_seconds`, `vyos_ntp_frequency_error_ppm`, `vyos_ntp_skew_ppm`, `vyos_ntp_source_reachable`, `vyos_ntp_source_last_rx_seconds`.
-
-**System:** `vyos_memory_bytes`, `vyos_load_average`, `vyos_uptime_seconds`, `vyos_filesystem_bytes`.
-
-**LLDP** (disabled by default): `vyos_lldp_neighbors`.
-
-**Exporter runtime and delivery:** `vyos_exporter_build_info`, `vyos_exporter_collector_runs_total`, `vyos_exporter_collector_duration_seconds`, `vyos_exporter_collector_last_success_timestamp_seconds`, `vyos_exporter_collector_consecutive_failures`, `vyos_exporter_observation_rotations_total`, `vyos_exporter_observation_records_written_total`, `vyos_exporter_observations_total`, `vyos_exporter_observation_write_failures_total`, `vyos_exporter_observation_sealed_files`, `vyos_exporter_observation_sealed_bytes`, `vyos_exporter_observation_staging_files`, `vyos_exporter_observation_oldest_sealed_age_seconds`, `vyos_exporter_observation_last_write_timestamp_seconds`, `vyos_exporter_observation_last_seal_timestamp_seconds`, `vyos_exporter_observation_emergency_deletions_total`, `vyos_exporter_observation_data_loss_records_total`, `vyos_exporter_observation_file_bytes`, `vyos_exporter_observation_staging_quarantined_total`, `vyos_exporter_state_store_failures_total`.
-
-</details>
+| Collector | Measurement | Metric families |
+|---|---|---|
+| DHCP | Pools and leases | `vyos_dhcp_pool_addresses`, `vyos_dhcp_pool_utilization_ratio`, `vyos_dhcp_leases`, `vyos_dhcp_declined_addresses`, `vyos_dhcp_lease_reuses_total`, `vyos_dhcp_leases_reclaimed_total` |
+| DHCP | Traffic and allocation errors | `vyos_dhcp_packets_total`, `vyos_dhcp_receive_drops_total`, `vyos_dhcp_parse_failures_total`, `vyos_dhcp_allocation_failures_total`, `vyos_dhcp_reservation_conflicts_total` |
+| DHCP | Lease identity coverage | `vyos_dhcp_identity_coverage_ratio`, `vyos_dhcp_leases_with_hostname`, `vyos_dhcp_leases_without_hostname`, `vyos_dhcp_leases_with_valid_mac` |
+| Neighbors | Neighbor table size | `vyos_neighbor_entries` |
+| Firewall | Rules and drops | `vyos_firewall_rule_packets_total`, `vyos_firewall_rule_bytes_total`, `vyos_firewall_drops_total` |
+| NAT | Rule traffic | `vyos_nat_rule_packets_total`, `vyos_nat_rule_bytes_total` |
+| Conntrack | Capacity and failures | `vyos_conntrack_entries`, `vyos_conntrack_limit`, `vyos_conntrack_utilization_ratio`, `vyos_conntrack_insert_failed_total`, `vyos_conntrack_found_total`, `vyos_conntrack_drops_total`, `vyos_conntrack_errors_total` |
+| Connectivity | Interface state and traffic | `vyos_interface_up`, `vyos_interface_admin_up`, `vyos_interface_carrier_changes_total`, `vyos_interface_packets_total`, `vyos_interface_bytes_total`, `vyos_interface_errors_total`, `vyos_interface_drops_total` |
+| Connectivity | Routes and kernel events | `vyos_default_route_present`, `vyos_route_entries`, `vyos_kernel_network_events_total` |
+| Services | State and restarts | `vyos_service_up`, `vyos_service_failed`, `vyos_service_restarts_total`, `vyos_service_active_enter_monotonic_seconds`, `vyos_service_expected` |
+| Suricata | Capture, decoding and uptime | `vyos_suricata_capture_packets_total`, `vyos_suricata_capture_drops_total`, `vyos_suricata_decoder_packets_total`, `vyos_suricata_decoder_invalid_total`, `vyos_suricata_uptime_seconds`, `vyos_suricata_iface_packets_total`, `vyos_suricata_iface_drops_total`, `vyos_suricata_iface_invalid_checksums_total` |
+| Suricata | Rules, alerts and EVE output | `vyos_suricata_rules_loaded`, `vyos_suricata_rules_failed`, `vyos_suricata_alerts_total`, `vyos_suricata_alert_queue_overflow_total`, `vyos_suricata_alerts_suppressed_total`, `vyos_suricata_eve_last_write_timestamp_seconds`, `vyos_suricata_rule_update_timestamp_seconds` |
+| Suricata | Flow memory | `vyos_suricata_flow_memuse_bytes`, `vyos_suricata_flow_memcap_events_total`, `vyos_suricata_emergency_mode_entered_total` |
+| Router info | Version, boot and configuration | `vyos_system_info`, `vyos_system_boot_time_seconds`, `vyos_config_revision_info` |
+| DNS | Cache and queries | `vyos_dns_cache_entries`, `vyos_dns_cache_limit`, `vyos_dns_cache_bytes`, `vyos_dns_queries_total` |
+| Time (NTP) | Clock synchronization | `vyos_ntp_synchronized`, `vyos_ntp_stratum`, `vyos_ntp_system_offset_seconds`, `vyos_ntp_last_offset_seconds`, `vyos_ntp_rms_offset_seconds`, `vyos_ntp_root_delay_seconds`, `vyos_ntp_root_dispersion_seconds`, `vyos_ntp_frequency_error_ppm`, `vyos_ntp_skew_ppm`, `vyos_ntp_source_reachable`, `vyos_ntp_source_last_rx_seconds` |
+| System | Memory, load and filesystems | `vyos_memory_bytes`, `vyos_load_average`, `vyos_uptime_seconds`, `vyos_filesystem_bytes` |
+| LLDP (opt-in) | Neighbor count | `vyos_lldp_neighbors` |
+| Exporter | Collection and state persistence | `vyos_exporter_build_info`, `vyos_exporter_collector_runs_total`, `vyos_exporter_collector_duration_seconds`, `vyos_exporter_collector_last_success_timestamp_seconds`, `vyos_exporter_collector_consecutive_failures`, `vyos_exporter_state_store_failures_total` |
+| Observation writer | Writes and rotation | `vyos_exporter_observations_total`, `vyos_exporter_observation_records_written_total`, `vyos_exporter_observation_rotations_total`, `vyos_exporter_observation_write_failures_total`, `vyos_exporter_observation_file_bytes`, `vyos_exporter_observation_last_write_timestamp_seconds`, `vyos_exporter_observation_last_seal_timestamp_seconds` |
+| Observation writer | Backlog and loss | `vyos_exporter_observation_sealed_files`, `vyos_exporter_observation_sealed_bytes`, `vyos_exporter_observation_staging_files`, `vyos_exporter_observation_oldest_sealed_age_seconds`, `vyos_exporter_observation_emergency_deletions_total`, `vyos_exporter_observation_data_loss_records_total`, `vyos_exporter_observation_staging_quarantined_total` |
 
 ## Observations
 
@@ -150,23 +126,23 @@ after a crash. Emergency size/age bounds can delete old sealed files and emit
 an `observation_delivery_gap` event, so monitor delivery and storage rather
 than assuming lossless transport.
 
-<details>
-<summary>Events by source</summary>
+| Event source | Event names |
+|---|---|
+| `vyos_dhcp` | `dhcp_lease_started`, `dhcp_lease_renewed`, `dhcp_lease_released`, `dhcp_lease_expired`, `dhcp_lease_disappeared` |
+| `vyos_neighbor` | `device_neighbor_appeared`, `device_neighbor_changed`, `device_neighbor_disappeared` |
+| `vyos_firewall` | `firewall_policy_revision_changed` |
+| `vyos_connectivity` | `wan_address_changed` |
+| `vyos_service` | `service_state_changed` |
+| `vyos_suricata` | `suricata_ruleset_reloaded` |
+| `vyos_router` | `router_configuration_revision_changed` |
+| `vyos_ntp` | `ntp_sync_changed` |
+| `vyos_lldp` | `lldp_neighbor_appeared`, `lldp_neighbor_changed`, `lldp_neighbor_disappeared` |
+| `vyos_exporter` | `telemetry_blind_spot_started`, `telemetry_blind_spot_resolved`, `observation_delivery_gap` |
 
-- DHCP (`vyos_dhcp`): `dhcp_lease_started`, `dhcp_lease_renewed`, `dhcp_lease_released`, `dhcp_lease_expired`, `dhcp_lease_disappeared`.
-- Neighbors (`vyos_neighbor`): `device_neighbor_appeared`, `device_neighbor_changed`, `device_neighbor_disappeared`.
-- Firewall (`vyos_firewall`): `firewall_policy_revision_changed`.
-- Connectivity (`vyos_connectivity`): `wan_address_changed`.
-- Services (`vyos_service`): `service_state_changed`.
-- Suricata (`vyos_suricata`): `suricata_ruleset_reloaded`.
-- Router info (`vyos_router`): `router_configuration_revision_changed`.
-- NTP (`vyos_ntp`): `ntp_sync_changed`.
-- LLDP (`vyos_lldp`): `lldp_neighbor_appeared`, `lldp_neighbor_changed`, `lldp_neighbor_disappeared`.
-- Runtime (`vyos_exporter`): `telemetry_blind_spot_started`, `telemetry_blind_spot_resolved`, `observation_delivery_gap`. Blind-spot transitions use a three-consecutive-failure threshold.
+Blind-spot transitions use a three-consecutive-failure threshold.
 
 NAT, conntrack, DNS and system collectors emit metrics, not observation records.
 See the schema for event subjects and attributes.
-</details>
 
 ## Compatibility and limits
 
