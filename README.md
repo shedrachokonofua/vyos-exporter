@@ -117,14 +117,50 @@ the [ClickHouse reference](docs/clickhouse.md) covers ingestion and replay.
 The files may contain IP and MAC addresses, hostnames, interface and topology
 information: restrict file access, transport, retention and downstream access.
 
-Observation kinds are `lease`, `neighbor`, `topology`, `address_change`, and
-`event`; each sealed file ends with a `snapshot_complete` control record.
-The [schema](docs/observations.md) describes identifiers, fields, complete,
-partial and failed snapshots. Transitions are derived against a prior complete
-baseline; partial snapshots do not advance it. Staging files are quarantined
-after a crash. Emergency size/age bounds can delete old sealed files and emit
-an `observation_delivery_gap` event, so monitor delivery and storage rather
-than assuming lossless transport.
+Each line is a schema-v1 JSON object. Fields shared by ordinary observations
+and the terminal `snapshot_complete` control record are always present:
+
+| Field | JSON type | Meaning |
+|---|---|---|
+| `timestamp` | string | UTC RFC3339 milliseconds; observation time or control completion time |
+| `schema_version` | integer | `1` |
+| `observation_id` | string | Deterministic 32-character lowercase hex ID; use to deduplicate replays |
+| `snapshot_id` | string | ULID for the collector cycle |
+| `source_instance` | string | Configured `router.instance` |
+| `source_type` | string | Source vocabulary below |
+| `kind` | string | `lease`, `neighbor`, `topology`, `address_change`, `event`, or control `snapshot_complete` |
+
+Ordinary records additionally contain these fields; absent optional values are
+omitted, not serialized as `null`:
+
+| Field | JSON type | Presence and meaning |
+|---|---|---|
+| `event` | string | Optional; event name for `kind=event` |
+| `ip_address`, `mac_address`, `hostname`, `interface` | string | Optional identity or interface; MAC is lowercase colon-separated |
+| `network_segment`, `pool`, `state` | string | Optional source-specific context |
+| `valid_from` | string | Always present; UTC RFC3339 milliseconds |
+| `valid_until` | string | Optional; UTC RFC3339 milliseconds |
+| `confidence` | string | Always present; `authoritative`, `strong`, `supporting`, or `weak` |
+| `attributes` | object | Always present; source-specific details |
+
+The last line of the final sealed file for a snapshot is a control record;
+earlier files in a split snapshot have no control record. It has the shared
+fields above and the following fields, but not the ordinary-only fields:
+
+| Field | JSON type | Presence and meaning |
+|---|---|---|
+| `collector` | string | Always present; collector name |
+| `started_at`, `completed_at` | string | Always present; UTC RFC3339 milliseconds |
+| `status` | string | Always present; `complete`, `partial`, or `failed` |
+| `record_count` | integer | Always present; ordinary records across the snapshot, excluding control |
+| `error_class` | string or null | Always present; bounded error class or explicit `null` |
+| `source_revision` | null | Always present; reserved, currently explicit `null` |
+
+Transitions are derived against a prior complete baseline; partial snapshots do
+not advance it. Staging files are quarantined after a crash. Emergency size/age
+bounds can delete old sealed files and emit an `observation_delivery_gap` event,
+so monitor delivery and storage rather than assuming lossless transport. The
+[schema reference](docs/observations.md) details IDs, subjects and attributes.
 
 | Event source | Event names |
 |---|---|
