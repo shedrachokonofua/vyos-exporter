@@ -16,10 +16,6 @@ asserts this rendered sample; the value is test data, not a live measurement:
 vyos_firewall_rule_packets_total{family="ipv4",ruleset="VYOS_FW_FORWARD",rule="10",action="accept"} 15000
 ```
 
-[Install and configure](#install-and-configure) · [Preflight and scrape](#preflight-and-scrape) ·
-[Collectors and telemetry](#collectors-and-telemetry) · [Observations](#observations) ·
-[Compatibility and limits](#compatibility-and-limits) · [Development](#development)
-
 ## Install and configure
 
 Release artifacts target `x86_64-unknown-linux-musl`: `vyos-exporter-linux-amd64`,
