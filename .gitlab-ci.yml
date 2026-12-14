@@ -62,7 +62,7 @@ contract-clickhouse-replay:
     CLICKHOUSE_USER: "default"
     CLICKHOUSE_PASSWORD: "vyos-contract"
   services:
-    - name: clickhouse/clickhouse-server:24.8.14.39
+    - name: clickhouse/clickhouse-server:24.12.6.70
       alias: clickhouse
 
 nix-package:
